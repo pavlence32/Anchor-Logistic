@@ -99,7 +99,11 @@ bool ImGuiApp::init() {
     }
 
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
+#ifdef __APPLE__
+    ImGui_ImplOpenGL3_Init("#version 150");
+#else
     ImGui_ImplOpenGL3_Init("#version 130");
+#endif
 
     initialized_ = true;
     return true;
