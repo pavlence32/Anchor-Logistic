@@ -13,6 +13,16 @@
 
 #include "interface.h"
 
+class ClientAlreadyRegistered : public std::runtime_error {
+public:
+    explicit ClientAlreadyRegistered(int id)
+        : std::runtime_error("Вы уже зарегистрированы. Ваш ID: " + std::to_string(id)),
+          client_id_(id) {}
+    int clientId() const { return client_id_; }
+private:
+    int client_id_;
+};
+
 class LogisticService
 {
 public:
@@ -26,9 +36,11 @@ public:
     Transport selectTransport(double weight_kg) const;
     bool findClient(int client_id, Client &client) const;
     int registerClient(const std::string &name, const std::string &phone,
-                       const std::string &address);
-    int createOrder(int client_id, double weight_kg);
-    bool createOrder(int client_id, double weight_kg, Order &created_order);
+                       const std::string &address, const Coordinates *coordinates = nullptr);
+    int createOrder(int client_id, double weight_kg,
+                    const std::string &destination = {}, const Coordinates *coordinates = nullptr);
+    bool createOrder(int client_id, double weight_kg, Order &created_order,
+                     const std::string &destination = {}, const Coordinates *coordinates = nullptr);
     void cancelOrder(int order_id);
 
 private:

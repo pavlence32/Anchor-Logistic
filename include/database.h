@@ -21,6 +21,7 @@ public:
     // Клиенты.
     int AddClient(const Client& client);
     std::optional<Client> GetClient(int id);
+    std::optional<Client> GetClientByPhone(const std::string& phone);
     std::vector<Client> GetAllClients();
     bool DeleteClient(int id);
 

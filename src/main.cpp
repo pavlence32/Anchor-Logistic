@@ -37,6 +37,13 @@ public:
         return db_.GetAllCouriers();
     }
 
+    bool findClientByPhone(const std::string& phone, Client& out) override {
+        const auto found = db_.GetClientByPhone(phone);
+        if (!found) return false;
+        out = *found;
+        return true;
+    }
+
     void setCourierAvailable(int courier_id, bool value) override {
         db_.UpdateCourierAvailability(courier_id, value);
     }

@@ -94,6 +94,85 @@ TEST_CASE_METHOD(Fixture, "Поиск клиента по ID", "[service]") {
     CHECK_FALSE(service.findClient(client_id + 100, client));
 }
 
+TEST_CASE_METHOD(Fixture, "Повторная регистрация по телефону возвращает существующий ID",
+                 "[service][registration]") {
+    const std::string phone = GENERATE(
+        "+375291112233", "+375 (29) 111-22-33", "375 29 1112233", "00375291112233");
+    geocoder.succeeds = false;
+    try {
+        // Повторный клиент узнаёт ID даже без заполнения имени и адреса.
+        service.registerClient("", phone, "");
+        FAIL("Повторная регистрация должна быть отклонена");
+    } catch (const ClientAlreadyRegistered& e) {
+        CHECK(e.clientId() == client_id);
+        CHECK(std::string(e.what()).find(std::to_string(client_id)) != std::string::npos);
+    }
+    CHECK(repository.clientCount() == 1);
+    CHECK(geocoder.calls == 0);
+    Client original;
+    REQUIRE(repository.findClient(client_id, original));
+    CHECK(original.Get_name() == "Иван");
+    CHECK(original.Get_address() == "Минск");
+}
+
+TEST_CASE_METHOD(Fixture, "Одинаковые имена с разными телефонами допускаются",
+                 "[service][registration]") {
+    const int id = service.registerClient("Иван", "+375291112234", "Минск");
+    CHECK(id != client_id);
+    CHECK(repository.clientCount() == 2);
+}
+
+TEST_CASE_METHOD(Fixture, "Некорректный телефон не создаёт клиента",
+                 "[service][registration]") {
+    const std::string phone = GENERATE("", " +()- ", "телефон", "+375abc123");
+    REQUIRE_THROWS_AS(service.registerClient("Анна", phone, "Минск"), std::invalid_argument);
+    CHECK(repository.clientCount() == 1);
+    CHECK(geocoder.calls == 0);
+}
+
+TEST_CASE_METHOD(Fixture, "Выбранная подсказка сохраняет точные координаты", "[service][addresses]") {
+    geocoder.succeeds = false;
+    const Coordinates selected(27.5, 53.9);
+    const int id = service.registerClient("Анна", "+375", "Минск, Ленина 12", &selected);
+    Client client;
+    REQUIRE(repository.findClient(id, client));
+    CHECK(client.Get_address() == "Минск, Ленина 12");
+    CHECK(client.Get_coords().longitude == selected.longitude);
+    CHECK(geocoder.calls == 0);
+}
+
+TEST_CASE_METHOD(Fixture, "Посылка направляется на отдельный адрес получателя", "[service][addresses]") {
+    addCourier("Иван", Transport::Car);
+    Coordinates selected(30.9, 52.4);
+    const std::string destination = "Гомель, Советская 2";
+    SECTION("выбор подсказки") {
+        const int id = service.createOrder(client_id, 2.0, destination, &selected);
+        CHECK(repository.order(id).Get_destination_address() == destination);
+        CHECK(router.last_to.longitude == selected.longitude);
+        CHECK(router.last_to.latitude == selected.latitude);
+        CHECK(geocoder.calls == 0);
+    }
+    SECTION("ручной ввод") {
+        service.createOrder(client_id, 2.0, destination);
+        CHECK(geocoder.last_address == destination);
+        CHECK(router.last_to.longitude == geocoder.coordinates.longitude);
+    }
+    SECTION("адрес аккаунта по умолчанию") {
+        const int id = service.createOrder(client_id, 2.0);
+        CHECK(repository.order(id).Get_destination_address() == "Минск");
+        CHECK(router.last_to.longitude == 27.6);
+    }
+    SECTION("неизвестный адрес не занимает курьера") {
+        geocoder.succeeds = false;
+        REQUIRE_THROWS_AS(service.createOrder(client_id, 2.0, destination), std::runtime_error);
+        CHECK(repository.getCouriers()[0].Is_available());
+        CHECK(repository.orderCount() == 0);
+    }
+    Client client;
+    REQUIRE(repository.findClient(client_id, client));
+    CHECK(client.Get_address() == "Минск");
+}
+
 TEST_CASE_METHOD(Fixture, "Создание заказа", "[service]") {
     const int car_id = addCourier("Иван", Transport::Car);
 

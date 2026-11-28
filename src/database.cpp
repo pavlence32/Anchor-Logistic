@@ -148,7 +148,24 @@ bool Database::CreateTables() {
             ON vehicles(type, is_available);
     )SQL";
 
-    return Execute(schema);
+    if (!Execute(schema)) return false;
+
+    // Совместимость с базами, созданными до добавления адреса получателя.
+    bool has_destination = false;
+    {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "PRAGMA table_info(orders);", -1, &stmt, nullptr) != SQLITE_OK)
+            return false;
+        db_internal::StatementGuard guard(stmt);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            if (db_internal::ColumnText(stmt, 1) == "destination_address")
+                has_destination = true;
+        }
+    }
+    return has_destination || Execute(
+        "ALTER TABLE orders ADD COLUMN destination_address TEXT NOT NULL DEFAULT '';"
+        "UPDATE orders SET destination_address = COALESCE("
+        "(SELECT address FROM clients WHERE clients.id = orders.client_id), '');");
 }
 
 OrderStatus Database::StatusFromString(const std::string& value) {

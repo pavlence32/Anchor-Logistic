@@ -1,6 +1,7 @@
 #include "ImGuiApp.h"
 
 #include <cstdio>
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -183,6 +184,102 @@ void ImGuiApp::refreshOrdersCache(bool force) {
     last_orders_refresh_ = now;
 }
 
+void ImGuiApp::renderAddressInput(const char* label, AddressInput& input) {
+    ImGui::PushID(label);
+    ImGui::SetNextItemWidth(520.0f);
+    const bool edited = ImGui::InputText(label, input.text, sizeof(input.text));
+    const bool field_hovered = ImGui::IsItemHovered();
+    if (ImGui::IsItemActivated()) input.open = true;
+    const auto now = std::chrono::steady_clock::now();
+    const std::string text(input.text);
+    if (edited || text != input.query) {
+        input.query = text;
+        input.changed_at = now;
+        input.selected.reset();
+        input.error.clear();
+        if (!input.pending.valid()) input.requested_query.clear();
+        input.open = true;
+        // Немедленно фильтруем уже найденные адреса регулярными выражениями.
+        input.suggestions.erase(std::remove_if(input.suggestions.begin(), input.suggestions.end(),
+            [&](const AddressSuggestion& item) { return !AddressSuggestions::matches(text, item.label); }),
+            input.suggestions.end());
+    }
+
+    if (input.pending.valid() &&
+        input.pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+        try {
+            auto result = input.pending.get();
+            // Ответ на старый запрос не должен заменять подсказки нового ввода.
+            if (input.requested_query == input.query && !input.selected) {
+                input.suggestions = std::move(result.addresses);
+                input.error = std::move(result.error);
+            } else if (input.requested_query != input.query) {
+                input.requested_query.clear();
+            }
+        } catch (const std::exception&) {
+            if (input.requested_query == input.query)
+                input.error = "Подсказки недоступны. Введите адрес вручную.";
+        }
+    }
+
+    const auto characters = std::count_if(text.begin(), text.end(),
+        [](unsigned char c) { return (c & 0xc0) != 0x80 && c != ' '; });
+    if (input.open && characters >= 3 && !input.selected && !input.pending.valid() &&
+        input.requested_query != input.query &&
+        now - input.changed_at >= std::chrono::milliseconds(600) &&
+        now - input.requested_at >= std::chrono::seconds(1)) {
+        input.requested_query = input.query;
+        input.requested_at = now;
+        input.pending = std::async(std::launch::async,
+            [query = input.query] { return AddressSuggestions::search(query); });
+    }
+
+    if (input.open && !input.selected) {
+        if (characters < 3) {
+            ImGui::TextDisabled("Введите минимум 3 символа: город, улица, дом");
+        } else {
+            ImGui::BeginChild("AddressResults", ImVec2(0, 180), true);
+            if (!input.error.empty()) {
+                ImGui::TextWrapped("%s", input.error.c_str());
+                if (ImGui::SmallButton("Повторить поиск")) input.requested_query.clear();
+            } else if (input.pending.valid() || input.requested_query != input.query) {
+                ImGui::TextDisabled("Поиск адресов...");
+            } else if (input.suggestions.empty()) {
+                ImGui::TextWrapped("Адреса не найдены. Уточните город, улицу и номер дома.");
+            }
+            for (std::size_t i = 0; i < input.suggestions.size(); ++i) {
+                const auto& suggestion = input.suggestions[i];
+                ImGui::PushID(static_cast<int>(i));
+                const bool fits = suggestion.label.size() < sizeof(input.text);
+                ImGui::BeginDisabled(!fits);
+                // Скрытый ID отделён от текста: символы ## в адресе не меняют подпись.
+                const float height = ImGui::CalcTextSize(suggestion.label.c_str(), nullptr,
+                    false, ImGui::GetContentRegionAvail().x).y;
+                const ImVec2 position = ImGui::GetCursorPos();
+                const bool chosen = ImGui::Selectable("##address", false, 0, ImVec2(0, height));
+                const ImVec2 next_position = ImGui::GetCursorPos();
+                ImGui::SetCursorPos(position);
+                ImGui::TextWrapped("%s", suggestion.label.c_str());
+                ImGui::SetCursorPos(next_position);
+                ImGui::EndDisabled();
+                ImGui::PopID();
+                if (chosen) {
+                    std::snprintf(input.text, sizeof(input.text), "%s", suggestion.label.c_str());
+                    input.query = suggestion.label;
+                    input.selected = suggestion;
+                    input.open = false;
+                    break;
+                }
+            }
+            const bool list_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+            ImGui::EndChild();
+            if (ImGui::IsMouseClicked(0) && !field_hovered && !list_hovered)
+                input.open = false;
+        }
+    }
+    ImGui::PopID();
+}
+
 void ImGuiApp::renderClientSection() {
     ImGui::Text("Добро пожаловать в Anchor Logistic");
     ImGui::Separator();
@@ -221,13 +318,13 @@ void ImGuiApp::renderClientSection() {
     ImGui::InputText("Имя", reg_name_, sizeof(reg_name_));
     ImGui::SetNextItemWidth(320.0f);
     ImGui::InputText("Телефон", reg_phone_, sizeof(reg_phone_));
-    ImGui::SetNextItemWidth(320.0f);
-    ImGui::InputText("Адрес", reg_address_, sizeof(reg_address_));
+    renderAddressInput("Ваш адрес", reg_address_);
 
     if (ImGui::Button("Зарегистрировать")) {
         try {
             const int new_id = logistics_.registerClient(
-                reg_name_, reg_phone_, reg_address_);
+                reg_name_, reg_phone_, reg_address_.text,
+                reg_address_.selected ? &reg_address_.selected->coordinates : nullptr);
             client_id_input_ = new_id;
             active_client_id_ = 0;
             registration_mode_ = false;
@@ -241,12 +338,19 @@ void ImGuiApp::renderClientSection() {
 
             reg_name_[0] = '\0';
             reg_phone_[0] = '\0';
-            reg_address_[0] = '\0';
+            reg_address_.text[0] = '\0';
+            reg_address_.selected.reset();
+            reg_address_.open = false;
             client_status_message_ =
                 "Ваш ID: " + std::to_string(new_id) +
                 ". Сохраните его для следующего входа. Теперь нажмите «Войти».";
             client_status_is_error_ = false;
             refreshOrdersCache(true);
+        } catch (const ClientAlreadyRegistered& e) {
+            client_id_input_ = e.clientId();
+            registration_mode_ = false;
+            client_status_message_ = std::string(e.what()) + ". Нажмите «Войти».";
+            client_status_is_error_ = false;
         } catch (const std::invalid_argument& e) {
             client_status_message_ = std::string("Ошибка ввода: ") + e.what();
             client_status_is_error_ = true;
@@ -274,7 +378,7 @@ void ImGuiApp::renderClientSection() {
 void ImGuiApp::renderOrderSection() {
     ImGui::Spacing();
     ImGui::Text("Отправить посылку");
-    ImGui::TextWrapped("Доставка со склада в Минске на адрес вашего аккаунта. "
+    ImGui::TextWrapped("Доставка со склада в Минске на выбранный адрес. "
                        "Подготовка: 30 секунд. Доставка идёт в реальном времени.");
     ImGui::Separator();
 
@@ -287,11 +391,20 @@ void ImGuiApp::renderOrderSection() {
     ImGui::Text("Клиент для заказа: ID %d", active_client_id_);
     ImGui::SetNextItemWidth(200.0f);
     ImGui::InputDouble("Вес груза (кг)", &order_weight_kg_, 0.5, 5.0, "%.2f");
+    ImGui::Checkbox("Доставить на адрес моего аккаунта", &use_account_address_);
+    if (!use_account_address_) {
+        renderAddressInput("Куда доставить", delivery_address_);
+    }
 
     if (ImGui::Button("Отправить посылку##submit")) {
         try {
+            if (!use_account_address_ && delivery_address_.text[0] == '\0')
+                throw std::invalid_argument("Укажите адрес доставки");
             const int order_id =
-                logistics_.createOrder(active_client_id_, order_weight_kg_);
+                logistics_.createOrder(active_client_id_, order_weight_kg_,
+                    use_account_address_ ? "" : delivery_address_.text,
+                    !use_account_address_ && delivery_address_.selected
+                        ? &delivery_address_.selected->coordinates : nullptr);
 
             if (simulation_ != nullptr) {
                 simulation_->enqueue(order_id);
@@ -438,13 +551,14 @@ void ImGuiApp::renderOrdersTableSection() {
         ImGui::PushID(order.Get_id());
         ImGui::Separator();
         ImGui::Text("Посылка #%d", order.Get_id());
+        ImGui::TextWrapped("Адрес доставки: %s", order.Get_destination_address().c_str());
         switch (order.Get_status()) {
         case OrderStatus::Created:
         case OrderStatus::Assigned:
             ImGui::Text("На складе: подготовка к отправке");
             break;
         case OrderStatus::InTransit:
-            ImGui::Text("У курьера: в пути к вашему адресу");
+            ImGui::Text("У курьера: в пути к адресу доставки");
             if (simulation_) {
                 const double progress = simulation_->deliveryProgress(order);
                 ImGui::ProgressBar(static_cast<float>(progress));
@@ -454,7 +568,7 @@ void ImGuiApp::renderOrdersTableSection() {
             }
             break;
         case OrderStatus::Delivered:
-            ImGui::Text("Доставлена на адрес вашего аккаунта");
+            ImGui::Text("Доставлена получателю");
             break;
         case OrderStatus::Cancelled:
             ImGui::Text("Отправка отменена");
@@ -527,6 +641,13 @@ void ImGuiApp::renderFrame() {
             client_id_input_ = 0;
             cancel_order_id_input_ = 0;
             order_weight_kg_ = 1.0;
+            use_account_address_ = true;
+            delivery_address_.text[0] = '\0';
+            delivery_address_.query.clear();
+            delivery_address_.selected.reset();
+            delivery_address_.suggestions.clear();
+            if (!delivery_address_.pending.valid()) delivery_address_.requested_query.clear();
+            delivery_address_.open = false;
             page_ = 0;
             refreshOrdersCache(true);
         } else if (page_ == 1) {

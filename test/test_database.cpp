@@ -72,6 +72,52 @@ TEST_CASE("Database открывает соединение и создаёт п
     CHECK(db.GetAllOrders().empty());
 }
 
+TEST_CASE("Адрес получателя сохраняется после перезапуска", "[database][addresses]") {
+    const auto path = makeTempDbPath();
+    int order_id = 0;
+    {
+        Database db(path.string());
+        const int client_id = db.AddClient(makeClient());
+        order_id = db.AddOrder(Order(0, client_id, 0, 1.0, Transport::Car,
+            OrderStatus::Created, std::time(nullptr), RouteResult(1000, 60),
+            "Гомель, Советская 2"));
+        REQUIRE(order_id > 0);
+    }
+    {
+        Database db(path.string());
+        const auto order = db.GetOrder(order_id);
+        REQUIRE(order.has_value());
+        CHECK(order->Get_destination_address() == "Гомель, Советская 2");
+    }
+    removeDbFiles(path);
+}
+
+TEST_CASE("Старая база получает адрес доставки без потери заказов", "[database][addresses]") {
+    const auto path = makeTempDbPath();
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open(path.string().c_str(), &raw) == SQLITE_OK);
+    const int result = sqlite3_exec(raw, R"SQL(
+        CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT, phone TEXT,
+            address TEXT, longitude REAL, latitude REAL);
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, client_id INTEGER,
+            courier_id INTEGER, weight_kg REAL, transport TEXT, status TEXT,
+            created_at INTEGER);
+        INSERT INTO clients VALUES (1, 'Иван', '+375', 'Минск, Ленина 1', 27.5, 53.9);
+        INSERT INTO orders VALUES (1, 1, NULL, 2, 'Car', 'Assigned', 100);
+    )SQL", nullptr, nullptr, nullptr);
+    sqlite3_close(raw);
+    REQUIRE(result == SQLITE_OK);
+    for (int i = 0; i < 2; ++i) {
+        Database db(path.string());
+        const auto order = db.GetOrder(1);
+        REQUIRE(order.has_value());
+        CHECK(order->Get_destination_address() == "Минск, Ленина 1");
+        CHECK(order->Get_status() == OrderStatus::Assigned);
+        CHECK(db.GetAllClients().size() == 1);
+    }
+    removeDbFiles(path);
+}
+
 TEST_CASE("Некорректный путь к базе данных не открывает соединение",
           "[database]") {
     const auto directory =
@@ -86,6 +132,27 @@ TEST_CASE("Некорректный путь к базе данных не от�
     CHECK_FALSE(db.isOpen());
 
     std::filesystem::remove_all(directory);
+}
+
+TEST_CASE("Поиск клиента по телефону учитывает формат старых записей", "[database][registration]") {
+    const auto path = makeTempDbPath();
+    int id;
+    {
+        Database db(path.string());
+        id = db.AddClient(makeClient("Иван", "+375 (29) 111-22-33"));
+        REQUIRE(id > 0);
+        // Старые дубли не удаляются: поиск возвращает первый ID.
+        REQUIRE(db.AddClient(makeClient("Другой", "375291112233")) > id);
+    }
+    {
+        Database db(path.string());
+        const auto found = db.GetClientByPhone("00375 29 1112233");
+        REQUIRE(found.has_value());
+        CHECK(found->Get_id() == id);
+        CHECK_FALSE(db.GetClientByPhone("+375291112234").has_value());
+        CHECK(db.GetAllClients().size() == 2);
+    }
+    removeDbFiles(path);
 }
 
 TEST_CASE("CRUD клиентов", "[database]") {

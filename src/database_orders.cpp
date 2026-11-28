@@ -9,7 +9,7 @@ const char* kOrderSelect =
     "SELECT o.id, o.client_id, o.courier_id, o.weight_kg, o.transport, "
     "o.status, o.created_at, "
     "COALESCE(r.distance_meters, 0) AS distance_m, "
-    "COALESCE(r.duration_seconds, 0) AS duration_s "
+    "COALESCE(r.duration_seconds, 0) AS duration_s, o.destination_address "
     "FROM orders o "
     "LEFT JOIN routes r ON r.order_id = o.id ";
 
@@ -33,7 +33,8 @@ Order Database::ReadOrder(sqlite3_stmt* stmt) {
         TransportFromString(db_internal::ColumnText(stmt, 4)),
         StatusFromString(db_internal::ColumnText(stmt, 5)),
         static_cast<std::time_t>(sqlite3_column_int64(stmt, 6)),
-        route
+        route,
+        db_internal::ColumnText(stmt, 9)
     );
 }
 
@@ -72,8 +73,8 @@ int Database::AddOrder(const Order& order) {
     {
         const char* sql =
             "INSERT INTO orders "
-            "(client_id, courier_id, weight_kg, transport, status, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?);";
+            "(client_id, courier_id, weight_kg, transport, status, created_at, destination_address) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?);";
 
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
@@ -100,6 +101,7 @@ int Database::AddOrder(const Order& order) {
             -1, SQLITE_TRANSIENT);
         sqlite3_bind_int64(
             stmt, 6, static_cast<sqlite3_int64>(order.Get_created_at()));
+        sqlite3_bind_text(stmt, 7, order.Get_destination_address().c_str(), -1, SQLITE_TRANSIENT);
 
         if (sqlite3_step(stmt) != SQLITE_DONE) {
             std::cerr << "AddOrder step error: " << sqlite3_errmsg(db_) << '\n';

@@ -23,6 +23,7 @@ public:
     virtual int addClient(const std::string &name, const std::string &phone,
                           const std::string &address, Coordinates coords) = 0;
     virtual bool findClient(int id, Client &out) = 0;
+    virtual bool findClientByPhone(const std::string &phone, Client &out) = 0;
     virtual std::vector<Courier> getCouriers() = 0;
     virtual void setCourierAvailable(int courier_id, bool value) = 0;
     virtual int addOrder(const Order &order) = 0;

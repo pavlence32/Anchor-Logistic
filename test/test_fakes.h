@@ -12,6 +12,7 @@
 #include "LogisticService.h"
 #include "interface.h"
 #include "models.h"
+#include "phone.h"
 
 namespace test_support {
 
@@ -32,6 +33,17 @@ public:
             return false;
         out = it->second;
         return true;
+    }
+
+    bool findClientByPhone(const std::string& phone, Client& out) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& entry : clients_) {
+            if (normalizePhone(entry.second.Get_phone()) == normalizePhone(phone)) {
+                out = entry.second;
+                return true;
+            }
+        }
+        return false;
     }
 
     std::vector<Courier> getCouriers() override {
@@ -150,8 +162,10 @@ public:
 
 class StubRouteProvider final : public IRouteProvider {
 public:
-    bool getRoute(Coordinates, Coordinates, RouteResult &out) override {
+    bool getRoute(Coordinates from, Coordinates to, RouteResult &out) override {
         ++calls;
+        last_from = from;
+        last_to = to;
         if (!succeeds)
             return false;
         out = route;
@@ -160,6 +174,8 @@ public:
 
     bool succeeds{true};
     RouteResult route{4200.0, 600.0};
+    Coordinates last_from;
+    Coordinates last_to;
     int calls{0};
 };
 

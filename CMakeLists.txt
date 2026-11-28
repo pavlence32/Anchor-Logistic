@@ -46,6 +46,7 @@ add_library(anchor_core STATIC
     src/models.cpp
     src/LogisticService.cpp
     src/GeocodingService.cpp
+    src/AddressSuggestions.cpp
     src/RoutingService.cpp
 )
 

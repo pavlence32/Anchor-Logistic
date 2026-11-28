@@ -1,4 +1,5 @@
 #include "LogisticService.h"
+#include "phone.h"
 
 #include <algorithm>
 #include <utility>
@@ -29,13 +30,21 @@ bool LogisticService::findClient(int client_id, Client &client) const
 
 int LogisticService::registerClient(const std::string &name,
                                     const std::string &phone,
-                                    const std::string &address)
+                                    const std::string &address, const Coordinates *known_coordinates)
 {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::string normalized_phone = normalizePhone(phone);
+    Client existing;
+    if (repository_.findClientByPhone(normalized_phone, existing))
+        throw ClientAlreadyRegistered(existing.Get_id());
+
     if (name.empty() || phone.empty() || address.empty())
         throw std::invalid_argument("Данные клиента не должны быть пустыми");
 
     Coordinates coordinates;
-    if (!geocoder_.geocode(address, coordinates))
+    if (known_coordinates)
+        coordinates = *known_coordinates;
+    else if (!geocoder_.geocode(address, coordinates))
         throw std::runtime_error("Не удалось определить координаты адреса");
     return repository_.addClient(name, phone, address, coordinates);
 }
@@ -55,7 +64,8 @@ Courier LogisticService::reserveCourier(Transport transport)
 }
 
 bool LogisticService::createOrder(int client_id, double weight_kg,
-                                  Order &created_order)
+                                  Order &created_order, const std::string &destination,
+                                  const Coordinates *known_coordinates)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     Client client;
@@ -63,16 +73,24 @@ bool LogisticService::createOrder(int client_id, double weight_kg,
         return false;
 
     const Transport transport = selectTransport(weight_kg);
+    Coordinates destination_coords = client.Get_coords();
+    if (!destination.empty()) {
+        if (known_coordinates)
+            destination_coords = *known_coordinates;
+        else if (!geocoder_.geocode(destination, destination_coords))
+            throw std::runtime_error("Не удалось определить адрес доставки");
+    }
     const Courier courier = reserveCourier(transport);
     RouteResult route;
-    if (!route_provider_.getRoute(warehouse_, client.Get_coords(), route))
+    if (!route_provider_.getRoute(warehouse_, destination_coords, route))
     {
         repository_.setCourierAvailable(courier.Get_id(), true);
         throw std::runtime_error("Не удалось построить маршрут");
     }
 
     Order order(0, client_id, courier.Get_id(), weight_kg, transport,
-                OrderStatus::Assigned, std::time(nullptr), route);
+                OrderStatus::Assigned, std::time(nullptr), route,
+                destination.empty() ? client.Get_address() : destination);
     try
     {
         order.Set_id(repository_.addOrder(order));
@@ -86,10 +104,11 @@ bool LogisticService::createOrder(int client_id, double weight_kg,
     return true;
 }
 
-int LogisticService::createOrder(int client_id, double weight_kg)
+int LogisticService::createOrder(int client_id, double weight_kg,
+                                 const std::string &destination, const Coordinates *coordinates)
 {
     Order order;
-    if (!createOrder(client_id, weight_kg, order))
+    if (!createOrder(client_id, weight_kg, order, destination, coordinates))
         throw std::invalid_argument("Клиент с указанным ID не найден");
     return order.Get_id();
 }

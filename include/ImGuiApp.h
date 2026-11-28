@@ -2,9 +2,13 @@
 
 #include <chrono>
 #include <functional>
+#include <future>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <vector>
+
+#include "AddressSuggestions.h"
 
 class IRepository;
 class LogisticService;
@@ -30,6 +34,19 @@ public:
     void pushStatusLog(const std::string& message);
 
 private:
+    struct AddressInput {
+        char text[1024]{};
+        std::string query;
+        std::string requested_query;
+        std::string error;
+        std::vector<AddressSuggestion> suggestions;
+        std::optional<AddressSuggestion> selected;
+        std::future<AddressSearchResult> pending;
+        std::chrono::steady_clock::time_point changed_at{};
+        std::chrono::steady_clock::time_point requested_at{};
+        bool open = false;
+    };
+    void renderAddressInput(const char* label, AddressInput& input);
     bool loadCyrillicFont();
     void refreshOrdersCache(bool force = false);
     void renderFrame();
@@ -57,7 +74,9 @@ private:
 
     char reg_name_[128]{};
     char reg_phone_[64]{};
-    char reg_address_[256]{};
+    AddressInput reg_address_;
+    AddressInput delivery_address_;
+    bool use_account_address_ = true;
     std::string client_status_message_;
     bool client_status_is_error_ = false;
 
