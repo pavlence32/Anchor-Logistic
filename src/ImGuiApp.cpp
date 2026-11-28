@@ -184,13 +184,15 @@ void ImGuiApp::refreshOrdersCache(bool force) {
 }
 
 void ImGuiApp::renderClientSection() {
-    ImGui::Text("1. Клиент (поиск по ID или регистрация)");
+    ImGui::Text("Добро пожаловать в Anchor Logistic");
     ImGui::Separator();
 
+    if (!registration_mode_) {
+    ImGui::TextWrapped("Введите свой ID, чтобы войти в личный кабинет.");
     ImGui::SetNextItemWidth(160.0f);
     ImGui::InputInt("ID клиента", &client_id_input_);
     ImGui::SameLine();
-    if (ImGui::Button("Найти клиента")) {
+    if (ImGui::Button("Войти")) {
         Client client;
         if (logistics_.findClient(client_id_input_, client)) {
             active_client_id_ = client.Get_id();
@@ -208,10 +210,11 @@ void ImGuiApp::renderClientSection() {
         }
     }
 
-    if (!active_client_info_.empty()) {
-        ImGui::TextWrapped("Активный клиент: %s", active_client_info_.c_str());
+    if (ImGui::Button("Нет аккаунта? Зарегистрироваться")) {
+        registration_mode_ = true;
+        client_status_message_.clear();
     }
-
+    } else {
     ImGui::Spacing();
     ImGui::Text("Регистрация нового клиента");
     ImGui::SetNextItemWidth(320.0f);
@@ -226,7 +229,8 @@ void ImGuiApp::renderClientSection() {
             const int new_id = logistics_.registerClient(
                 reg_name_, reg_phone_, reg_address_);
             client_id_input_ = new_id;
-            active_client_id_ = new_id;
+            active_client_id_ = 0;
+            registration_mode_ = false;
 
             Client client;
             if (logistics_.findClient(new_id, client)) {
@@ -239,7 +243,8 @@ void ImGuiApp::renderClientSection() {
             reg_phone_[0] = '\0';
             reg_address_[0] = '\0';
             client_status_message_ =
-                "Клиент зарегистрирован, ID: " + std::to_string(new_id);
+                "Ваш ID: " + std::to_string(new_id) +
+                ". Сохраните его для следующего входа. Теперь нажмите «Войти».";
             client_status_is_error_ = false;
             refreshOrdersCache(true);
         } catch (const std::invalid_argument& e) {
@@ -250,18 +255,27 @@ void ImGuiApp::renderClientSection() {
             client_status_is_error_ = true;
         }
     }
+    if (ImGui::Button("Назад ко входу")) {
+        registration_mode_ = false;
+        client_status_message_.clear();
+    }
+    }
 
     if (!client_status_message_.empty()) {
         ImVec4 color = client_status_is_error_
                            ? ImVec4(0.95f, 0.35f, 0.35f, 1.0f)
                            : ImVec4(0.35f, 0.85f, 0.45f, 1.0f);
-        ImGui::TextColored(color, "%s", client_status_message_.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        ImGui::TextWrapped("%s", client_status_message_.c_str());
+        ImGui::PopStyleColor();
     }
 }
 
 void ImGuiApp::renderOrderSection() {
     ImGui::Spacing();
-    ImGui::Text("2. Заказы (создание и отмена до начала доставки)");
+    ImGui::Text("Отправить посылку");
+    ImGui::TextWrapped("Доставка со склада в Минске на адрес вашего аккаунта. "
+                       "Подготовка: 30 секунд. Доставка идёт в реальном времени.");
     ImGui::Separator();
 
     if (active_client_id_ <= 0) {
@@ -274,7 +288,7 @@ void ImGuiApp::renderOrderSection() {
     ImGui::SetNextItemWidth(200.0f);
     ImGui::InputDouble("Вес груза (кг)", &order_weight_kg_, 0.5, 5.0, "%.2f");
 
-    if (ImGui::Button("Создать заказ")) {
+    if (ImGui::Button("Отправить посылку##submit")) {
         try {
             const int order_id =
                 logistics_.createOrder(active_client_id_, order_weight_kg_);
@@ -313,6 +327,11 @@ void ImGuiApp::renderOrderSection() {
     ImGui::SameLine();
     if (ImGui::Button("Отменить заказ")) {
         try {
+            Order order;
+            if (!repo_.findOrder(cancel_order_id_input_, order) ||
+                order.Get_client_id() != active_client_id_) {
+                throw std::invalid_argument("Посылка не найдена в вашем аккаунте");
+            }
             logistics_.cancelOrder(cancel_order_id_input_);
             order_status_message_ =
                 "Заказ #" + std::to_string(cancel_order_id_input_) + " отменён.";
@@ -346,7 +365,9 @@ void ImGuiApp::renderOrderSection() {
 
 void ImGuiApp::renderOrdersTableSection() {
     ImGui::Spacing();
-    ImGui::Text("3. Заказы активного клиента и статусы");
+    ImGui::Text("Где моя посылка");
+    ImGui::TextWrapped("Расчётное положение по времени доставки. "
+                       "Время учитывается и при закрытой программе.");
     ImGui::Separator();
 
     if (active_client_id_ <= 0) {
@@ -410,6 +431,37 @@ void ImGuiApp::renderOrdersTableSection() {
 
         ImGui::EndTable();
     }
+    if (cached_order_ids_.empty()) {
+        ImGui::TextDisabled("У вас пока нет посылок.");
+    }
+    for (const Order& order : repo_.getOrdersByClient(active_client_id_)) {
+        ImGui::PushID(order.Get_id());
+        ImGui::Separator();
+        ImGui::Text("Посылка #%d", order.Get_id());
+        switch (order.Get_status()) {
+        case OrderStatus::Created:
+        case OrderStatus::Assigned:
+            ImGui::Text("На складе: подготовка к отправке");
+            break;
+        case OrderStatus::InTransit:
+            ImGui::Text("У курьера: в пути к вашему адресу");
+            if (simulation_) {
+                const double progress = simulation_->deliveryProgress(order);
+                ImGui::ProgressBar(static_cast<float>(progress));
+                ImGui::Text("Осталось примерно %.0f сек. | Пройдено %.1f км",
+                    (1.0 - progress) * simulation_->deliveryDelay(order).count() / 1000.0,
+                    progress * order.Get_route().distance_m / 1000.0);
+            }
+            break;
+        case OrderStatus::Delivered:
+            ImGui::Text("Доставлена на адрес вашего аккаунта");
+            break;
+        case OrderStatus::Cancelled:
+            ImGui::Text("Отправка отменена");
+            break;
+        }
+        ImGui::PopID();
+    }
 }
 
 void ImGuiApp::renderSimulationSection() {
@@ -458,10 +510,34 @@ void ImGuiApp::renderFrame() {
     ImGui::SetNextWindowSize(ImVec2(980.0f, 740.0f), ImGuiCond_FirstUseEver);
 
     ImGui::Begin("Anchor Logistic");
-    renderClientSection();
-    renderOrderSection();
-    renderOrdersTableSection();
-    renderSimulationSection();
+    if (active_client_id_ <= 0) {
+        renderClientSection();
+    } else {
+        ImGui::TextWrapped("%s", active_client_info_.c_str());
+        ImGui::Separator();
+        if (ImGui::Button("Где посылка")) page_ = 1;
+        ImGui::SameLine();
+        if (ImGui::Button("Отправить посылку")) page_ = 2;
+        ImGui::SameLine();
+        if (ImGui::Button("Выйти")) {
+            active_client_id_ = 0;
+            active_client_info_.clear();
+            client_status_message_.clear();
+            order_status_message_.clear();
+            client_id_input_ = 0;
+            cancel_order_id_input_ = 0;
+            order_weight_kg_ = 1.0;
+            page_ = 0;
+            refreshOrdersCache(true);
+        } else if (page_ == 1) {
+            renderOrdersTableSection();
+        } else if (page_ == 2) {
+            renderOrderSection();
+        } else {
+            ImGui::Spacing();
+            ImGui::TextWrapped("Выберите действие: отследить посылку или оформить отправку.");
+        }
+    }
     ImGui::End();
 }
 

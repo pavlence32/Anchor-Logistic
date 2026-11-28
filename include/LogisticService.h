@@ -64,6 +64,7 @@ public:
 
     
     std::chrono::milliseconds deliveryDelay(const Order &order) const;
+    double deliveryProgress(const Order &order) const;
 
     
     void resumeActiveOrders();

@@ -201,6 +201,15 @@ void SimulationEngine::resumeActiveOrders()
     }
 }
 
+double SimulationEngine::deliveryProgress(const Order &order) const
+{
+    const auto elapsed = std::chrono::system_clock::now() -
+        std::chrono::system_clock::from_time_t(order.Get_created_at()) - step_;
+    return std::clamp(std::chrono::duration<double>(elapsed).count() /
+                      std::chrono::duration<double>(deliveryDelay(order)).count(),
+                      0.0, 1.0);
+}
+
 void SimulationEngine::waitUntilIdle()
 {
     std::unique_lock<std::mutex> lock(mutex_);
@@ -221,7 +230,7 @@ void SimulationEngine::run()
 {
     for (;;)
     {
-        int order_id;
+        std::queue<int> batch;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             condition_.wait(lock, [this] {
@@ -229,16 +238,20 @@ void SimulationEngine::run()
             });
             if (stopping_)
                 return;
-            order_id = pending_orders_.front();
-            pending_orders_.pop();
+            batch.swap(pending_orders_);
             processing_ = true;
         }
-        processOrder(order_id);
+        while (!batch.empty()) {
+            processOrder(batch.front());
+            batch.pop();
+        }
         {
             std::lock_guard<std::mutex> lock(mutex_);
             processing_ = false;
         }
         condition_.notify_all();
+        if (!sleepWhileActive(std::min(step_, std::chrono::milliseconds(100))))
+            return;
     }
 }
 
@@ -268,22 +281,21 @@ void SimulationEngine::processOrder(int order_id)
 
     if (order.Get_status() == OrderStatus::Assigned)
     {
-        if (!sleepWhileActive(step_))
+        const auto departure = std::chrono::system_clock::from_time_t(
+            order.Get_created_at()) + step_;
+        if (std::chrono::system_clock::now() < departure) {
+            enqueue(order_id);
             return;
-        // Заказ могли отменить или изменить, пока шла пауза.
-        if (!repository_.findOrder(order_id, order) ||
-            order.Get_status() != OrderStatus::Assigned)
-            return;
+        }
         changeStatus(order, OrderStatus::InTransit);
     }
 
     if (order.Get_status() == OrderStatus::InTransit)
     {
-        if (!sleepWhileActive(deliveryDelay(order)))
+        if (deliveryProgress(order) < 1.0) {
+            enqueue(order_id);
             return;
-        if (!repository_.findOrder(order_id, order) ||
-            order.Get_status() != OrderStatus::InTransit)
-            return;
+        }
         changeStatus(order, OrderStatus::Delivered);
         if (order.Get_courier_id() > 0)
             repository_.setCourierAvailable(order.Get_courier_id(), true);

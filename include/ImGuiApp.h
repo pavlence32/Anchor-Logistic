@@ -51,6 +51,8 @@ private:
 
     int client_id_input_ = 1;
     int active_client_id_ = 0;
+    bool registration_mode_ = false;
+    int page_ = 0;
     std::string active_client_info_;
 
     char reg_name_[128]{};
