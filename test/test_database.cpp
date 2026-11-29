@@ -6,6 +6,7 @@
 #include <chrono>
 #include <ctime>
 #include <filesystem>
+#include <memory>
 #include <set>
 #include <string>
 #include <thread>
@@ -557,4 +558,145 @@ TEST_CASE("Данные сохраняются после переоткрыти
     }
 
     removeDbFiles(path);
+}
+
+namespace {
+struct DatabaseFailureFixture {
+    std::filesystem::path path = makeTempDbPath();
+    std::unique_ptr<Database> db = std::make_unique<Database>(path.string());
+
+    void execute(const char* sql) {
+        sqlite3* connection = nullptr;
+        REQUIRE(sqlite3_open(path.string().c_str(), &connection) == SQLITE_OK);
+        const int result = sqlite3_exec(connection, sql, nullptr, nullptr, nullptr);
+        sqlite3_close(connection);
+        REQUIRE(result == SQLITE_OK);
+    }
+    ~DatabaseFailureFixture() {
+        db.reset();
+        removeDbFiles(path);
+    }
+};
+}
+
+TEST_CASE_METHOD(DatabaseFailureFixture, "Повреждённая схема возвращает ошибки CRUD",
+                 "[database][errors]") {
+    SECTION("таблица клиентов отсутствует") {
+        execute("DROP TABLE clients;");
+        CHECK(db->AddClient(makeClient()) == -1);
+        CHECK_FALSE(db->GetClient(1).has_value());
+        CHECK(db->GetAllClients().empty());
+        CHECK_FALSE(db->DeleteClient(1));
+    }
+    SECTION("таблица курьеров отсутствует") {
+        execute("DROP TABLE couriers;");
+        CHECK(db->AddCourier(makeCourier("Иван", Transport::Car)) == -1);
+        CHECK_FALSE(db->GetCourier(1).has_value());
+        CHECK(db->GetAllCouriers().empty());
+        CHECK_FALSE(db->FindFreeCourier(Transport::Car).has_value());
+        CHECK_FALSE(db->UpdateCourierAvailability(1, true));
+        CHECK_FALSE(db->DeleteCourier(1));
+        // Стартовые машины не должны сохраняться, если курьеров создать нельзя.
+        CHECK_FALSE(db->SeedInitialData());
+        CHECK(db->GetAllVehicles().empty());
+    }
+    SECTION("таблица транспорта отсутствует") {
+        execute("DROP TABLE vehicles;");
+        CHECK(db->AddVehicle(makeVehicle(Transport::Car)) == -1);
+        CHECK_FALSE(db->GetVehicle(1).has_value());
+        CHECK(db->GetAllVehicles().empty());
+        CHECK_FALSE(db->UpdateVehicleAvailability(1, true));
+        CHECK_FALSE(db->DeleteVehicle(1));
+    }
+    SECTION("таблица заказов отсутствует") {
+        execute("DROP TABLE orders;");
+        CHECK(db->AddOrder(makeOrder(1, 0, 1, Transport::Car,
+            OrderStatus::Created, RouteResult(10, 10))) == -1);
+        CHECK_FALSE(db->GetOrder(1).has_value());
+        CHECK(db->GetAllOrders().empty());
+        CHECK(db->GetOrdersByClient(1).empty());
+        CHECK(db->GetActiveOrders().empty());
+        CHECK_FALSE(db->UpdateOrderStatus(1, OrderStatus::Delivered));
+        CHECK_FALSE(db->AssignCourierToOrder(1, 1));
+        CHECK_FALSE(db->DeleteOrder(1));
+        // Неудачный AddOrder не оставляет открытую транзакцию.
+        CHECK(db->BeginTransaction());
+        CHECK(db->Rollback());
+    }
+    SECTION("таблица маршрутов отсутствует") {
+        const int client = db->AddClient(makeClient());
+        execute("DROP TABLE routes;");
+        CHECK_FALSE(db->GetRoute(1).has_value());
+        CHECK(db->AddOrder(makeOrder(client, 0, 1, Transport::Car,
+            OrderStatus::Created, RouteResult(10, 10))) == -1);
+        // Восстановление схемы позволяет проверить откат частичной вставки.
+        db.reset();
+        db = std::make_unique<Database>(path.string());
+        CHECK(db->GetAllOrders().empty());
+        CHECK(db->GetAllClients().size() == 1);
+    }
+}
+
+TEST_CASE_METHOD(DatabaseFailureFixture, "Запрет записи не удаляет существующие данные",
+                 "[database][errors]") {
+    const int client = db->AddClient(makeClient());
+    const int courier = db->AddCourier(makeCourier("Иван", Transport::Car));
+    const int vehicle = db->AddVehicle(makeVehicle(Transport::Car));
+    const int order = db->AddOrder(makeOrder(client, courier, 1, Transport::Car,
+        OrderStatus::Assigned, RouteResult(10, 10)));
+    REQUIRE(order > 0);
+    // Триггеры моделируют отказ записи в БД, не меняя код репозитория.
+    execute(R"SQL(
+        CREATE TRIGGER no_client_insert BEFORE INSERT ON clients BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_client_delete BEFORE DELETE ON clients BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_courier_insert BEFORE INSERT ON couriers BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_courier_update BEFORE UPDATE ON couriers BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_courier_delete BEFORE DELETE ON couriers BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_vehicle_insert BEFORE INSERT ON vehicles BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_vehicle_update BEFORE UPDATE ON vehicles BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_vehicle_delete BEFORE DELETE ON vehicles BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_order_update BEFORE UPDATE ON orders BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_order_delete BEFORE DELETE ON orders BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+    )SQL");
+    CHECK(db->AddClient(makeClient()) == -1);
+    CHECK_FALSE(db->DeleteClient(client));
+    CHECK(db->AddCourier(makeCourier("Другой", Transport::Truck)) == -1);
+    CHECK_FALSE(db->UpdateCourierAvailability(courier, false));
+    CHECK_FALSE(db->DeleteCourier(courier));
+    CHECK(db->AddVehicle(makeVehicle(Transport::Truck)) == -1);
+    CHECK_FALSE(db->UpdateVehicleAvailability(vehicle, false));
+    CHECK_FALSE(db->DeleteVehicle(vehicle));
+    CHECK_FALSE(db->UpdateOrderStatus(order, OrderStatus::Delivered));
+    CHECK_FALSE(db->AssignCourierToOrder(order, courier));
+    CHECK_FALSE(db->DeleteOrder(order));
+    CHECK(db->GetAllClients().size() == 1);
+    CHECK(db->GetAllCouriers().size() == 1);
+    CHECK(db->GetAllVehicles().size() == 1);
+    REQUIRE(db->GetOrder(order).has_value());
+    CHECK(db->GetOrder(order)->Get_status() == OrderStatus::Assigned);
+}
+
+TEST_CASE_METHOD(DatabaseFailureFixture, "Невалидный маршрут откатывает весь заказ",
+                 "[database][errors]") {
+    const int client = db->AddClient(makeClient());
+    CHECK(db->AddOrder(makeOrder(client, 0, 1, Transport::Car,
+        OrderStatus::Created, RouteResult(-1, 10))) == -1);
+    CHECK(db->GetAllOrders().empty());
+    REQUIRE(db->BeginTransaction());
+    CHECK_FALSE(db->SeedInitialData());
+    CHECK(db->AddOrder(makeOrder(client, 0, 1, Transport::Car,
+        OrderStatus::Created, RouteResult(1, 10))) == -1);
+    REQUIRE(db->Rollback());
+    CHECK(db->AddOrder(makeOrder(client, 0, 1, Transport::Car,
+        OrderStatus::Created, RouteResult(1, 10))) > 0);
+}
+
+TEST_CASE_METHOD(DatabaseFailureFixture, "Закрытие базы откатывает незавершённую транзакцию",
+                 "[database][errors]") {
+    REQUIRE(db->BeginTransaction());
+    REQUIRE(db->AddClient(makeClient()) > 0);
+    db.reset();
+    db = std::make_unique<Database>(path.string());
+    CHECK(db->GetAllClients().empty());
+    CHECK(db->AddClient(makeClient()) > 0);
 }

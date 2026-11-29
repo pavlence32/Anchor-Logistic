@@ -7,6 +7,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(ENABLE_COVERAGE "Build project code with gcov coverage instrumentation" OFF)
+if(ENABLE_COVERAGE)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        message(FATAL_ERROR "Coverage requires GCC or Clang")
+    endif()
+    if(NOT BUILD_TESTING AND DEFINED BUILD_TESTING)
+        message(FATAL_ERROR "Coverage requires BUILD_TESTING=ON")
+    endif()
+endif()
+
 if(APPLE)
     list(APPEND CMAKE_PREFIX_PATH /opt/homebrew /usr/local)
 endif()
@@ -102,6 +112,11 @@ target_link_libraries(anchor_logistic PRIVATE
     imgui_ui
 )
 
+if(ENABLE_COVERAGE)
+    target_compile_options(anchor_core PRIVATE --coverage -O0 -g)
+    target_link_options(anchor_core INTERFACE --coverage)
+endif()
+
 include(CTest)
 
 if(BUILD_TESTING)
@@ -116,11 +131,17 @@ if(BUILD_TESTING)
             test/test_simulation.cpp
             test/test_events.cpp
             test/test_geocoding.cpp
+            test/test_http_services.cpp
         )
         target_include_directories(anchor_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
+        target_include_directories(anchor_tests SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+        target_compile_definitions(anchor_tests PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
         target_link_libraries(anchor_tests PRIVATE anchor_core Catch2::Catch2WithMain)
         catch_discover_tests(anchor_tests)
     else()
+        if(ENABLE_COVERAGE)
+            message(FATAL_ERROR "Coverage requires Catch2 3: tests must not be skipped")
+        endif()
         message(WARNING "Catch2 3 не найден: тесты отключены "
                         "(brew install catch2)")
     endif()

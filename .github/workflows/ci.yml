@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches-ignore:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests-and-coverage:
+    # Отдельное имя для PR: успешный push без порога не заменяет main-check.
+    name: ${{ github.event_name == 'pull_request' && 'Main merge gate' || 'Tests and coverage' }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          brew update
+          brew install cmake gcovr llvm catch2 sqlite openssl glfw
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          echo "CXX=$(brew --prefix llvm)/bin/clang++" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_TESTING=ON -DENABLE_COVERAGE=ON
+      - name: Build tests
+        run: cmake --build build --target anchor_tests --parallel 2
+      - name: Run tests
+        id: tests
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Print coverage summary
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: |
+          threshold=()
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            threshold=(--fail-under-line 91.000001)
+          fi
+          gcovr build \
+            --root . \
+            --object-directory build \
+            --gcov-executable "$(brew --prefix llvm)/bin/llvm-cov gcov" \
+            --filter 'src/.*' \
+            --print-summary \
+            "${threshold[@]}"

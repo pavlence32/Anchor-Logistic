@@ -243,6 +243,42 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+## CI и покрытие
+
+Workflow `.github/workflows/ci.yml` запускается на push в любую ветку, кроме `main`,
+и на pull request в `main`. Все тесты должны проходить. В PR дополнительно требуется
+покрытие строк **строго больше 91%** (ровно 91% не проходит).
+
+Как в `Ppois/lab3`, CI работает на macOS с Homebrew LLVM и `llvm-cov gcov`.
+Инструментируется библиотека `anchor_core`, собирается цель `anchor_tests`.
+gcovr учитывает `.cpp` в `src/`, исключая `main.cpp` и `ImGuiApp.cpp` — аналогично
+исключению CLI в лабораторных. Заголовки, сторонние библиотеки и тестовый код
+не входят в метрику. Таблица покрытия и итоговая сводка выводятся прямо в консоль
+через `gcovr --filter 'src/.*' --print-summary` и видны в логах CI.
+
+Локальная проверка (macOS, Apple Clang; все файлы сборки и покрытия находятся в `build`):
+
+```bash
+brew install cmake gcovr llvm catch2 sqlite openssl glfw
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DENABLE_COVERAGE=ON
+cmake --build build --parallel 2
+ctest --test-dir build --output-on-failure --no-tests=error
+gcovr build --root . --object-directory build \
+  --gcov-executable 'xcrun llvm-cov gcov' \
+  --filter 'src/.*' --print-summary --fail-under-line 91.000001
+```
+
+Порог `91.000001` отклоняет ровно 91%. Для просмотра покрытия без проверки порога
+уберите `--fail-under-line 91.000001`.
+В CI используется Homebrew LLVM; ему соответствует
+`--gcov-executable "$(brew --prefix llvm)/bin/llvm-cov gcov"`.
+Перед повторным замером удалите старые `.gcda` из `build`, чтобы результаты
+предыдущих запусков не накапливались.
+
+Для блокировки слияния в GitHub защита `main` должна требовать pull request и успешную
+проверку `Main merge gate` с актуальной базовой веткой, включая администраторов.
+YAML запускает проверки, а запрет прямых push и слияния задаётся настройками GitHub.
+
 ## Распределение задач
 
 ### Участник 1 — база данных и модели

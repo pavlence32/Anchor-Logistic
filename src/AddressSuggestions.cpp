@@ -96,8 +96,8 @@ AddressSearchResult AddressSuggestions::parseResponse(const std::string& body) {
     return result;
 }
 
-AddressSearchResult AddressSuggestions::search(const std::string& query) {
-    httplib::Client client("https://photon.komoot.io");
+AddressSearchResult AddressSuggestions::search(const std::string& query, const std::string& base_url) {
+    httplib::Client client(base_url);
     client.set_connection_timeout(3, 0);
     client.set_read_timeout(3, 0);
     const auto response = client.Get(
