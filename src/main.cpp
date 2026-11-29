@@ -80,6 +80,17 @@ public:
         return db_.GetActiveOrders();
     }
 
+    int addWarehouseItem(const WarehouseItem& item) override { return db_.AddWarehouseItem(item); }
+    std::vector<WarehouseItem> getWarehouseItems(int client_id) override {
+        return db_.GetWarehouseItems(client_id);
+    }
+    int addShipment(const Order& order, const std::vector<int>& ids) override {
+        return db_.AddShipment(order, ids);
+    }
+    void releaseWarehouseItems(int order_id) override {
+        if (!db_.ReleaseWarehouseItems(order_id)) throw std::runtime_error("Не удалось вернуть товары на склад");
+    }
+
 private:
     Database& db_;
 };

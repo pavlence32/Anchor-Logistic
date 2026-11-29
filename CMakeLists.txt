@@ -52,6 +52,7 @@ add_library(anchor_core STATIC
     src/database_couriers.cpp
     src/database_orders.cpp
     src/database_vehicles.cpp
+    src/database_warehouse.cpp
     src/events.cpp
     src/models.cpp
     src/LogisticService.cpp
@@ -132,6 +133,7 @@ if(BUILD_TESTING)
             test/test_events.cpp
             test/test_geocoding.cpp
             test/test_http_services.cpp
+            test/test_warehouse.cpp
         )
         target_include_directories(anchor_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
         target_include_directories(anchor_tests SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)

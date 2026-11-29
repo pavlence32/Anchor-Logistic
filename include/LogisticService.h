@@ -42,6 +42,12 @@ public:
     bool createOrder(int client_id, double weight_kg, Order &created_order,
                      const std::string &destination = {}, const Coordinates *coordinates = nullptr);
     void cancelOrder(int order_id);
+    WarehouseItem registerWarehouseItem(int client_id, const std::string& tracking_number);
+    int createShipment(int client_id, const std::vector<int>& item_ids,
+                       const std::string& destination = {}, const Coordinates* coordinates = nullptr);
+    static constexpr int warehouse_time_scale = 60;
+    static constexpr int warehouse_route_hours = 6;
+    static std::chrono::hours weightDelay(double weight_kg);
 
 private:
     IRepository &repository_;
@@ -51,6 +57,9 @@ private:
     mutable std::mutex mutex_;
 
     Courier reserveCourier(Transport transport);
+    bool createOrderInternal(int client_id, double weight_kg, Order& created_order,
+        const std::string& destination, const Coordinates* coordinates,
+        const std::vector<int>* item_ids);
 };
 
 class SimulationEngine

@@ -146,6 +146,17 @@ bool Database::CreateTables() {
 
         CREATE INDEX IF NOT EXISTS idx_vehicles_available
             ON vehicles(type, is_available);
+
+        CREATE TABLE IF NOT EXISTS warehouse_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+            tracking_number TEXT NOT NULL UNIQUE,
+            weight_kg INTEGER NOT NULL CHECK (weight_kg BETWEEN 1 AND 10),
+            registered_at INTEGER NOT NULL,
+            arrives_at INTEGER NOT NULL,
+            order_id INTEGER REFERENCES orders(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_warehouse_client ON warehouse_items(client_id);
     )SQL";
 
     if (!Execute(schema)) return false;

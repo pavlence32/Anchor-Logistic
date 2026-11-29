@@ -119,6 +119,38 @@ TEST_CASE("Старая база получает адрес доставки б
     removeDbFiles(path);
 }
 
+TEST_CASE("Товары склада и состав посылки сохраняются после перезапуска", "[database][warehouse]") {
+    const auto path = makeTempDbPath();
+    int client = 0, item = 0, id = 0;
+    const auto now = std::time(nullptr);
+    {
+        Database db(path.string());
+        client = db.AddClient(makeClient());
+        item = db.AddWarehouseItem({0, client, "TRACK-1", 7, now - 720, now - 360, 0});
+        id = db.AddShipment(Order(0, client, 0, 7, Transport::Car, OrderStatus::Assigned,
+            now, RouteResult(1000, 600), "Минск"), {item});
+        REQUIRE(id > 0);
+    }
+    {
+        Database db(path.string());
+        const auto items = db.GetWarehouseItems(client);
+        REQUIRE(items.size() == 1);
+        CHECK(items[0].tracking_number == "TRACK-1");
+        CHECK(items[0].weight_kg == 7);
+        CHECK(items[0].arrives_at == now - 360);
+        CHECK(items[0].order_id == id);
+        CHECK_FALSE(items[0].available());
+        // Доставленный товар нельзя использовать в следующей посылке.
+        REQUIRE(db.UpdateOrderStatus(id, OrderStatus::Delivered));
+        CHECK(db.ReleaseWarehouseItems(id));
+        CHECK_FALSE(db.GetWarehouseItems(client)[0].available());
+        CHECK(db.DeleteClient(client));
+        CHECK(db.GetWarehouseItems(client).empty());
+        CHECK(db.GetAllOrders().empty());
+    }
+    removeDbFiles(path);
+}
+
 TEST_CASE("Некорректный путь к базе данных не открывает соединение",
           "[database]") {
     const auto directory =

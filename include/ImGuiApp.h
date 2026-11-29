@@ -54,6 +54,7 @@ private:
     void renderOrderSection();
     void renderOrdersTableSection();
     void renderSimulationSection();
+    void renderWarehouseSection();
 
     int width_;
     int height_;
@@ -81,6 +82,9 @@ private:
     bool client_status_is_error_ = false;
 
     double order_weight_kg_ = 1.0;
+    char tracking_input_[128]{};
+    std::vector<int> selected_item_ids_;
+    std::string warehouse_message_;
     int cancel_order_id_input_ = 1;
     std::string order_status_message_;
     bool order_status_is_error_ = false;

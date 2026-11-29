@@ -41,6 +41,13 @@ std::string formatClientInfo(const Client& client) {
            std::to_string(coords.latitude) + ")";
 }
 
+std::string formatArrival(std::time_t timestamp) {
+    const std::tm* local = std::localtime(&timestamp);
+    char buffer[64]{};
+    if (local) std::strftime(buffer, sizeof(buffer), "%d.%m.%Y %H:%M:%S", local);
+    return buffer;
+}
+
 }  // namespace
 
 ImGuiApp::ImGuiApp(int width, int height, std::string title,
@@ -375,11 +382,47 @@ void ImGuiApp::renderClientSection() {
     }
 }
 
+void ImGuiApp::renderWarehouseSection() {
+    ImGui::Text("Мой склад");
+    ImGui::TextWrapped("Добавьте трек-номер товара.");
+    ImGui::SetNextItemWidth(400);
+    ImGui::InputText("Трек-номер", tracking_input_, sizeof(tracking_input_));
+    if (ImGui::Button("Добавить товар")) {
+        try {
+            const auto item = logistics_.registerWarehouseItem(active_client_id_, tracking_input_);
+            warehouse_message_ = "Товар " + item.tracking_number + ", вес " +
+                std::to_string(item.weight_kg) + " кг. Прибудет: " + formatArrival(item.arrives_at);
+            tracking_input_[0] = '\0';
+        } catch (const std::exception& error) {
+            warehouse_message_ = error.what();
+        }
+    }
+    if (!warehouse_message_.empty()) ImGui::TextWrapped("%s", warehouse_message_.c_str());
+    const auto items = repo_.getWarehouseItems(active_client_id_);
+    if (items.empty()) ImGui::TextDisabled("Товаров пока нет. Добавьте первый трек-номер.");
+    const auto now = std::time(nullptr);
+    for (const auto& item : items) {
+        ImGui::Separator();
+        ImGui::Text("%s | %d кг", item.tracking_number.c_str(), item.weight_kg);
+        if (item.order_id > 0) {
+            ImGui::Text("В составе посылки #%d", item.order_id);
+        } else if (item.available(now)) {
+            ImGui::Text("На складе — доступен для отправки");
+        } else {
+            ImGui::Text("Прибудет на склад: %s | Осталось %lld сек.",
+                formatArrival(item.arrives_at).c_str(), static_cast<long long>(item.arrives_at - now));
+            const float progress = 1.0f - static_cast<float>(item.arrives_at - now) /
+                static_cast<float>(item.arrives_at - item.registered_at);
+            ImGui::ProgressBar(std::clamp(progress, 0.0f, 1.0f));
+        }
+    }
+}
+
 void ImGuiApp::renderOrderSection() {
     ImGui::Spacing();
     ImGui::Text("Отправить посылку");
     ImGui::TextWrapped("Доставка со склада в Минске на выбранный адрес. "
-                       "Подготовка: 30 секунд. Доставка идёт в реальном времени.");
+                       "Подготовка: 30 секунд.");
     ImGui::Separator();
 
     if (active_client_id_ <= 0) {
@@ -389,19 +432,55 @@ void ImGuiApp::renderOrderSection() {
     }
 
     ImGui::Text("Клиент для заказа: ID %d", active_client_id_);
-    ImGui::SetNextItemWidth(200.0f);
-    ImGui::InputDouble("Вес груза (кг)", &order_weight_kg_, 0.5, 5.0, "%.2f");
-    ImGui::Checkbox("Доставить на адрес моего аккаунта", &use_account_address_);
-    if (!use_account_address_) {
-        renderAddressInput("Куда доставить", delivery_address_);
+    const auto items = repo_.getWarehouseItems(active_client_id_);
+    selected_item_ids_.erase(std::remove_if(selected_item_ids_.begin(), selected_item_ids_.end(),
+        [&](int id) {
+            return std::none_of(items.begin(), items.end(),
+                [id](const WarehouseItem& item) { return item.id == id && item.available(); });
+        }), selected_item_ids_.end());
+    ImGui::Text("Выберите товары, уже прибывшие на склад:");
+    order_weight_kg_ = 0;
+    int available_count = 0;
+    for (const auto& item : items) {
+        if (!item.available()) continue;
+        ++available_count;
+        auto selected = std::find(selected_item_ids_.begin(), selected_item_ids_.end(), item.id);
+        bool checked = selected != selected_item_ids_.end();
+        ImGui::PushID(item.id);
+        const std::string label = item.tracking_number + " | " + std::to_string(item.weight_kg) + " кг";
+        if (ImGui::Checkbox(label.c_str(), &checked)) {
+            if (checked) selected_item_ids_.push_back(item.id);
+            else selected_item_ids_.erase(selected);
+        }
+        ImGui::PopID();
+        if (checked) order_weight_kg_ += item.weight_kg;
+    }
+    if (available_count == 0) ImGui::TextDisabled("Нет доступных товаров. Добавьте их в разделе «Мой склад» и дождитесь прибытия.");
+    const auto extra = LogisticService::weightDelay(order_weight_kg_);
+    ImGui::Text("Общий вес: %.0f кг | Дополнительное время: %lld ч.",
+        order_weight_kg_, static_cast<long long>(extra.count()));
+    ImGui::Spacing();
+    ImGui::Text("Куда отправить посылку?");
+    if (ImGui::RadioButton("На мой адрес", use_account_address_))
+        use_account_address_ = true;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("На другой адрес", !use_account_address_))
+        use_account_address_ = false;
+    if (use_account_address_) {
+        Client client;
+        if (logistics_.findClient(active_client_id_, client))
+            ImGui::TextWrapped("Адрес доставки: %s", client.Get_address().c_str());
+    } else {
+        renderAddressInput("Адрес получателя", delivery_address_);
     }
 
+    ImGui::BeginDisabled(selected_item_ids_.empty());
     if (ImGui::Button("Отправить посылку##submit")) {
         try {
             if (!use_account_address_ && delivery_address_.text[0] == '\0')
                 throw std::invalid_argument("Укажите адрес доставки");
             const int order_id =
-                logistics_.createOrder(active_client_id_, order_weight_kg_,
+                logistics_.createShipment(active_client_id_, selected_item_ids_,
                     use_account_address_ ? "" : delivery_address_.text,
                     !use_account_address_ && delivery_address_.selected
                         ? &delivery_address_.selected->coordinates : nullptr);
@@ -416,6 +495,7 @@ void ImGuiApp::renderOrderSection() {
             order_status_is_error_ = false;
             pushStatusLog("Создан заказ #" + std::to_string(order_id));
             refreshOrdersCache(true);
+            selected_item_ids_.clear();
         } catch (const std::invalid_argument& e) {
             order_status_message_ =
                 std::string("Ошибка данных заказа: ") + e.what();
@@ -433,6 +513,7 @@ void ImGuiApp::renderOrderSection() {
             pushStatusLog("Ошибка создания заказа: " + details);
         }
     }
+    ImGui::EndDisabled();
 
     ImGui::Spacing();
     ImGui::SetNextItemWidth(160.0f);
@@ -552,6 +633,13 @@ void ImGuiApp::renderOrdersTableSection() {
         ImGui::Separator();
         ImGui::Text("Посылка #%d", order.Get_id());
         ImGui::TextWrapped("Адрес доставки: %s", order.Get_destination_address().c_str());
+        const auto extra = LogisticService::weightDelay(order.Get_weight_kg());
+        ImGui::Text("Вес: %.0f кг | Надбавка ко времени: %lld ч.", order.Get_weight_kg(),
+            static_cast<long long>(extra.count()));
+        for (const auto& item : repo_.getWarehouseItems(active_client_id_)) {
+            if (item.order_id == order.Get_id())
+                ImGui::BulletText("%s — %d кг", item.tracking_number.c_str(), item.weight_kg);
+        }
         switch (order.Get_status()) {
         case OrderStatus::Created:
         case OrderStatus::Assigned:
@@ -633,6 +721,8 @@ void ImGuiApp::renderFrame() {
         ImGui::SameLine();
         if (ImGui::Button("Отправить посылку")) page_ = 2;
         ImGui::SameLine();
+        if (ImGui::Button("Мой склад / Добавить товар")) page_ = 3;
+        ImGui::SameLine();
         if (ImGui::Button("Выйти")) {
             active_client_id_ = 0;
             active_client_info_.clear();
@@ -641,6 +731,9 @@ void ImGuiApp::renderFrame() {
             client_id_input_ = 0;
             cancel_order_id_input_ = 0;
             order_weight_kg_ = 1.0;
+            selected_item_ids_.clear();
+            warehouse_message_.clear();
+            tracking_input_[0] = '\0';
             use_account_address_ = true;
             delivery_address_.text[0] = '\0';
             delivery_address_.query.clear();
@@ -654,9 +747,13 @@ void ImGuiApp::renderFrame() {
             renderOrdersTableSection();
         } else if (page_ == 2) {
             renderOrderSection();
+        } else if (page_ == 3) {
+            renderWarehouseSection();
         } else {
             ImGui::Spacing();
-            ImGui::TextWrapped("Выберите действие: отследить посылку или оформить отправку.");
+            ImGui::TextWrapped("Добавьте товары в «Мой склад», дождитесь их прибытия, "
+                "затем соберите посылку в разделе «Отправить посылку». "
+                "Её доставку можно посмотреть в разделе «Где посылка».");
         }
     }
     ImGui::End();

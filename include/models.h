@@ -102,3 +102,17 @@ public:
     void Set_status(OrderStatus status);
     void Set_id(int value);
 };
+
+struct WarehouseItem {
+    int id = 0;
+    int client_id = 0;
+    std::string tracking_number;
+    int weight_kg = 0;
+    std::time_t registered_at = 0;
+    std::time_t arrives_at = 0;
+    int order_id = 0;
+
+    bool available(std::time_t now = std::time(nullptr)) const {
+        return order_id == 0 && arrives_at <= now;
+    }
+};
