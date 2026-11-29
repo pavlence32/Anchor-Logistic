@@ -59,10 +59,10 @@ Order::Order()
 
 Order::Order(int id_value, int client_id_value, int courier_id_value,
              double weight, Transport transport_value, OrderStatus status_value,
-             std::time_t created, RouteResult route_value)
+             std::time_t created, RouteResult route_value, std::string destination)
     : id(id_value), client_id(client_id_value), courier_id(courier_id_value),
       weight_kg(weight), transport(transport_value), status(status_value),
-      created_at(created), route(route_value) {}
+       created_at(created), route(route_value), destination_address(std::move(destination)) {}
 
 int Order::Get_id() const { return id; }
 int Order::Get_client_id() const { return client_id; }
@@ -72,5 +72,6 @@ Transport Order::Get_transport() const { return transport; }
 OrderStatus Order::Get_status() const { return status; }
 std::time_t Order::Get_created_at() const { return created_at; }
 RouteResult Order::Get_route() const { return route; }
+const std::string& Order::Get_destination_address() const { return destination_address; }
 void Order::Set_status(OrderStatus value) { status = value; }
 void Order::Set_id(int value) { id = value; }

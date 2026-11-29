@@ -1,6 +1,10 @@
 #include "LogisticService.h"
+#include "phone.h"
 
 #include <algorithm>
+#include <cmath>
+#include <random>
+#include <set>
 #include <utility>
 
 LogisticService::LogisticService(IRepository &repository, IGeocoder &geocoder,
@@ -29,13 +33,21 @@ bool LogisticService::findClient(int client_id, Client &client) const
 
 int LogisticService::registerClient(const std::string &name,
                                     const std::string &phone,
-                                    const std::string &address)
+                                    const std::string &address, const Coordinates *known_coordinates)
 {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::string normalized_phone = normalizePhone(phone);
+    Client existing;
+    if (repository_.findClientByPhone(normalized_phone, existing))
+        throw ClientAlreadyRegistered(existing.Get_id());
+
     if (name.empty() || phone.empty() || address.empty())
         throw std::invalid_argument("Данные клиента не должны быть пустыми");
 
     Coordinates coordinates;
-    if (!geocoder_.geocode(address, coordinates))
+    if (known_coordinates)
+        coordinates = *known_coordinates;
+    else if (!geocoder_.geocode(address, coordinates))
         throw std::runtime_error("Не удалось определить координаты адреса");
     return repository_.addClient(name, phone, address, coordinates);
 }
@@ -55,27 +67,95 @@ Courier LogisticService::reserveCourier(Transport transport)
 }
 
 bool LogisticService::createOrder(int client_id, double weight_kg,
-                                  Order &created_order)
+                                  Order &created_order, const std::string &destination,
+                                  const Coordinates *known_coordinates)
+{
+    return createOrderInternal(client_id, weight_kg, created_order, destination, known_coordinates, nullptr);
+}
+
+std::chrono::hours LogisticService::weightDelay(double weight_kg) {
+    return std::chrono::hours(weight_kg > 10.0 ? static_cast<int>(std::ceil(weight_kg)) : 0);
+}
+
+WarehouseItem LogisticService::registerWarehouseItem(int client_id, const std::string& tracking_number) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Client client;
+    if (!findClient(client_id, client)) throw std::invalid_argument("Клиент не найден");
+    std::string normalized;
+    for (unsigned char c : tracking_number) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+              (c >= 'a' && c <= 'z') || c == '-'))
+            throw std::invalid_argument("Трек-номер: латинские буквы, цифры и дефис");
+        normalized += static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+    }
+    if (normalized.empty() || normalized.size() > 64)
+        throw std::invalid_argument("Длина трек-номера должна быть от 1 до 64 символов");
+    static thread_local std::mt19937 random(std::random_device{}());
+    WarehouseItem item;
+    item.client_id = client_id;
+    item.tracking_number = normalized;
+    item.weight_kg = std::uniform_int_distribution<int>(1, 10)(random);
+    item.registered_at = std::time(nullptr);
+    item.arrives_at = item.registered_at + warehouse_route_hours * 3600 / warehouse_time_scale;
+    item.id = repository_.addWarehouseItem(item);
+    return item;
+}
+
+int LogisticService::createShipment(int client_id, const std::vector<int>& item_ids,
+    const std::string& destination, const Coordinates* coordinates) {
+    Order order;
+    if (!createOrderInternal(client_id, 0, order, destination, coordinates, &item_ids))
+        throw std::invalid_argument("Клиент не найден");
+    return order.Get_id();
+}
+
+bool LogisticService::createOrderInternal(int client_id, double weight_kg, Order& created_order,
+    const std::string& destination, const Coordinates* known_coordinates,
+    const std::vector<int>* item_ids)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     Client client;
     if (!findClient(client_id, client))
         return false;
 
+    if (item_ids) {
+        const std::set<int> selected(item_ids->begin(), item_ids->end());
+        if (selected.empty() || selected.size() != item_ids->size())
+            throw std::invalid_argument("Выберите товары для посылки без повторений");
+        const auto items = repository_.getWarehouseItems(client_id);
+        weight_kg = 0;
+        for (int id : selected) {
+            const auto found = std::find_if(items.begin(), items.end(),
+                [id](const WarehouseItem& item) { return item.id == id; });
+            if (found == items.end() || !found->available())
+                throw std::invalid_argument("Выбранный товар недоступен на вашем складе");
+            weight_kg += found->weight_kg;
+        }
+    }
+
     const Transport transport = selectTransport(weight_kg);
+    Coordinates destination_coords = client.Get_coords();
+    if (!destination.empty()) {
+        if (known_coordinates)
+            destination_coords = *known_coordinates;
+        else if (!geocoder_.geocode(destination, destination_coords))
+            throw std::runtime_error("Не удалось определить адрес доставки");
+    }
     const Courier courier = reserveCourier(transport);
     RouteResult route;
-    if (!route_provider_.getRoute(warehouse_, client.Get_coords(), route))
+    if (!route_provider_.getRoute(warehouse_, destination_coords, route))
     {
         repository_.setCourierAvailable(courier.Get_id(), true);
         throw std::runtime_error("Не удалось построить маршрут");
     }
 
     Order order(0, client_id, courier.Get_id(), weight_kg, transport,
-                OrderStatus::Assigned, std::time(nullptr), route);
+                OrderStatus::Assigned, std::time(nullptr), route,
+                destination.empty() ? client.Get_address() : destination);
     try
     {
-        order.Set_id(repository_.addOrder(order));
+        order.Set_id(item_ids ? repository_.addShipment(order, *item_ids) : repository_.addOrder(order));
     }
     catch (...)
     {
@@ -86,10 +166,11 @@ bool LogisticService::createOrder(int client_id, double weight_kg,
     return true;
 }
 
-int LogisticService::createOrder(int client_id, double weight_kg)
+int LogisticService::createOrder(int client_id, double weight_kg,
+                                 const std::string &destination, const Coordinates *coordinates)
 {
     Order order;
-    if (!createOrder(client_id, weight_kg, order))
+    if (!createOrder(client_id, weight_kg, order, destination, coordinates))
         throw std::invalid_argument("Клиент с указанным ID не найден");
     return order.Get_id();
 }
@@ -106,6 +187,7 @@ void LogisticService::cancelOrder(int order_id)
         order.Get_status() != OrderStatus::Assigned)
         throw std::logic_error("Заказ уже начал доставляться");
     repository_.updateOrderStatus(order_id, OrderStatus::Cancelled);
+    repository_.releaseWarehouseItems(order_id);
     if (order.Get_courier_id() > 0)
         repository_.setCourierAvailable(order.Get_courier_id(), true);
 }
@@ -188,7 +270,8 @@ std::chrono::milliseconds SimulationEngine::deliveryDelay(const Order &order) co
         order.Get_route().duration_s * factor / time_scale_;
     const auto delay = std::chrono::milliseconds(
         static_cast<long long>(simulated_seconds * 1000.0));
-    return std::max(step_, delay);
+    // Надбавка за вес — реальные часы, масштабируется только время маршрута.
+    return std::max(step_, delay) + LogisticService::weightDelay(order.Get_weight_kg());
 }
 
 void SimulationEngine::resumeActiveOrders()
@@ -199,6 +282,15 @@ void SimulationEngine::resumeActiveOrders()
             order.Get_status() == OrderStatus::InTransit)
             enqueue(order.Get_id());
     }
+}
+
+double SimulationEngine::deliveryProgress(const Order &order) const
+{
+    const auto elapsed = std::chrono::system_clock::now() -
+        std::chrono::system_clock::from_time_t(order.Get_created_at()) - step_;
+    return std::clamp(std::chrono::duration<double>(elapsed).count() /
+                      std::chrono::duration<double>(deliveryDelay(order)).count(),
+                      0.0, 1.0);
 }
 
 void SimulationEngine::waitUntilIdle()
@@ -221,7 +313,7 @@ void SimulationEngine::run()
 {
     for (;;)
     {
-        int order_id;
+        std::queue<int> batch;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             condition_.wait(lock, [this] {
@@ -229,16 +321,20 @@ void SimulationEngine::run()
             });
             if (stopping_)
                 return;
-            order_id = pending_orders_.front();
-            pending_orders_.pop();
+            batch.swap(pending_orders_);
             processing_ = true;
         }
-        processOrder(order_id);
+        while (!batch.empty()) {
+            processOrder(batch.front());
+            batch.pop();
+        }
         {
             std::lock_guard<std::mutex> lock(mutex_);
             processing_ = false;
         }
         condition_.notify_all();
+        if (!sleepWhileActive(std::min(step_, std::chrono::milliseconds(100))))
+            return;
     }
 }
 
@@ -268,22 +364,21 @@ void SimulationEngine::processOrder(int order_id)
 
     if (order.Get_status() == OrderStatus::Assigned)
     {
-        if (!sleepWhileActive(step_))
+        const auto departure = std::chrono::system_clock::from_time_t(
+            order.Get_created_at()) + step_;
+        if (std::chrono::system_clock::now() < departure) {
+            enqueue(order_id);
             return;
-        // Заказ могли отменить или изменить, пока шла пауза.
-        if (!repository_.findOrder(order_id, order) ||
-            order.Get_status() != OrderStatus::Assigned)
-            return;
+        }
         changeStatus(order, OrderStatus::InTransit);
     }
 
     if (order.Get_status() == OrderStatus::InTransit)
     {
-        if (!sleepWhileActive(deliveryDelay(order)))
+        if (deliveryProgress(order) < 1.0) {
+            enqueue(order_id);
             return;
-        if (!repository_.findOrder(order_id, order) ||
-            order.Get_status() != OrderStatus::InTransit)
-            return;
+        }
         changeStatus(order, OrderStatus::Delivered);
         if (order.Get_courier_id() > 0)
             repository_.setCourierAvailable(order.Get_courier_id(), true);

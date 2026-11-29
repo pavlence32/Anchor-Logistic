@@ -23,6 +23,7 @@ public:
     virtual int addClient(const std::string &name, const std::string &phone,
                           const std::string &address, Coordinates coords) = 0;
     virtual bool findClient(int id, Client &out) = 0;
+    virtual bool findClientByPhone(const std::string &phone, Client &out) = 0;
     virtual std::vector<Courier> getCouriers() = 0;
     virtual void setCourierAvailable(int courier_id, bool value) = 0;
     virtual int addOrder(const Order &order) = 0;
@@ -32,6 +33,11 @@ public:
     virtual std::vector<Order> getOrdersByClient(int client_id) = 0;
     // Заказы, которые ещё не завершены (Assigned / InTransit).
     virtual std::vector<Order> getActiveOrders() = 0;
+    virtual int addWarehouseItem(const WarehouseItem &item) = 0;
+    virtual std::vector<WarehouseItem> getWarehouseItems(int client_id) = 0;
+    // Создание заказа и привязка товаров должны выполняться атомарно.
+    virtual int addShipment(const Order &order, const std::vector<int> &item_ids) = 0;
+    virtual void releaseWarehouseItems(int order_id) = 0;
 };
 
 class FixedGeocoder final : public IGeocoder

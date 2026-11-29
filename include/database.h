@@ -21,8 +21,13 @@ public:
     // Клиенты.
     int AddClient(const Client& client);
     std::optional<Client> GetClient(int id);
+    std::optional<Client> GetClientByPhone(const std::string& phone);
     std::vector<Client> GetAllClients();
     bool DeleteClient(int id);
+    int AddWarehouseItem(const WarehouseItem& item);
+    std::vector<WarehouseItem> GetWarehouseItems(int client_id);
+    int AddShipment(const Order& order, const std::vector<int>& item_ids);
+    bool ReleaseWarehouseItems(int order_id);
 
     // Транспорт.
     int AddVehicle(const Vehicle& vehicle);

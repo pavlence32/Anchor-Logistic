@@ -1,5 +1,6 @@
 #include "database.h"
 #include "database_helpers.h"
+#include "phone.h"
 
 #include <iostream>
 
@@ -63,6 +64,20 @@ std::optional<Client> Database::GetClient(int id) {
         );
     }
 
+    return std::nullopt;
+}
+
+std::optional<Client> Database::GetClientByPhone(const std::string& phone) {
+    const std::string normalized = normalizePhone(phone);
+    // Сравниваем и старые записи с произвольным форматированием телефона.
+    // При старых дублях возвращается самый ранний ID (ORDER BY id).
+    for (const Client& client : GetAllClients()) {
+        try {
+            if (normalizePhone(client.Get_phone()) == normalized) return client;
+        } catch (const std::invalid_argument&) {
+            // Некорректный номер в старой записи не мешает поиску других клиентов.
+        }
+    }
     return std::nullopt;
 }
 

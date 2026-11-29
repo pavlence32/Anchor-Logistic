@@ -19,7 +19,9 @@ public:
 
     int addClient(const std::string& name, const std::string& phone,
                   const std::string& address, Coordinates coords) override {
-        return db_.AddClient(Client(0, name, phone, address, coords));
+        const int id = db_.AddClient(Client(0, name, phone, address, coords));
+        if (id <= 0) throw std::runtime_error("Не удалось сохранить клиента");
+        return id;
     }
 
     bool findClient(int id, Client& out) override {
@@ -35,12 +37,21 @@ public:
         return db_.GetAllCouriers();
     }
 
+    bool findClientByPhone(const std::string& phone, Client& out) override {
+        const auto found = db_.GetClientByPhone(phone);
+        if (!found) return false;
+        out = *found;
+        return true;
+    }
+
     void setCourierAvailable(int courier_id, bool value) override {
         db_.UpdateCourierAvailability(courier_id, value);
     }
 
     int addOrder(const Order& order) override {
-        return db_.AddOrder(order);
+        const int id = db_.AddOrder(order);
+        if (id <= 0) throw std::runtime_error("Не удалось сохранить заказ");
+        return id;
     }
 
     bool findOrder(int id, Order& out) override {
@@ -69,6 +80,17 @@ public:
         return db_.GetActiveOrders();
     }
 
+    int addWarehouseItem(const WarehouseItem& item) override { return db_.AddWarehouseItem(item); }
+    std::vector<WarehouseItem> getWarehouseItems(int client_id) override {
+        return db_.GetWarehouseItems(client_id);
+    }
+    int addShipment(const Order& order, const std::vector<int>& ids) override {
+        return db_.AddShipment(order, ids);
+    }
+    void releaseWarehouseItems(int order_id) override {
+        if (!db_.ReleaseWarehouseItems(order_id)) throw std::runtime_error("Не удалось вернуть товары на склад");
+    }
+
 private:
     Database& db_;
 };
@@ -90,7 +112,7 @@ int main() {
 
     const Coordinates warehouse(27.5615, 53.9045);
     LogisticService logistics(repo, geocoder, router, warehouse);
-    SimulationEngine simulation(repo);
+    SimulationEngine simulation(repo, std::chrono::seconds(30), 1.0);
 
     ImGuiApp app(
         1024, 720, "Anchor Logistic", logistics, repo, &simulation,
@@ -108,6 +130,8 @@ int main() {
             std::string(toString(event.Get_newstatus())));
     });
 
+    simulation.resumeActiveOrders();
+    simulation.start();
     app.run();
     simulation.stop();
     return 0;

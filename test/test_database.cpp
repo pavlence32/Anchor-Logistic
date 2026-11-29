@@ -6,6 +6,7 @@
 #include <chrono>
 #include <ctime>
 #include <filesystem>
+#include <memory>
 #include <set>
 #include <string>
 #include <thread>
@@ -72,6 +73,84 @@ TEST_CASE("Database открывает соединение и создаёт п
     CHECK(db.GetAllOrders().empty());
 }
 
+TEST_CASE("Адрес получателя сохраняется после перезапуска", "[database][addresses]") {
+    const auto path = makeTempDbPath();
+    int order_id = 0;
+    {
+        Database db(path.string());
+        const int client_id = db.AddClient(makeClient());
+        order_id = db.AddOrder(Order(0, client_id, 0, 1.0, Transport::Car,
+            OrderStatus::Created, std::time(nullptr), RouteResult(1000, 60),
+            "Гомель, Советская 2"));
+        REQUIRE(order_id > 0);
+    }
+    {
+        Database db(path.string());
+        const auto order = db.GetOrder(order_id);
+        REQUIRE(order.has_value());
+        CHECK(order->Get_destination_address() == "Гомель, Советская 2");
+    }
+    removeDbFiles(path);
+}
+
+TEST_CASE("Старая база получает адрес доставки без потери заказов", "[database][addresses]") {
+    const auto path = makeTempDbPath();
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open(path.string().c_str(), &raw) == SQLITE_OK);
+    const int result = sqlite3_exec(raw, R"SQL(
+        CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT, phone TEXT,
+            address TEXT, longitude REAL, latitude REAL);
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, client_id INTEGER,
+            courier_id INTEGER, weight_kg REAL, transport TEXT, status TEXT,
+            created_at INTEGER);
+        INSERT INTO clients VALUES (1, 'Иван', '+375', 'Минск, Ленина 1', 27.5, 53.9);
+        INSERT INTO orders VALUES (1, 1, NULL, 2, 'Car', 'Assigned', 100);
+    )SQL", nullptr, nullptr, nullptr);
+    sqlite3_close(raw);
+    REQUIRE(result == SQLITE_OK);
+    for (int i = 0; i < 2; ++i) {
+        Database db(path.string());
+        const auto order = db.GetOrder(1);
+        REQUIRE(order.has_value());
+        CHECK(order->Get_destination_address() == "Минск, Ленина 1");
+        CHECK(order->Get_status() == OrderStatus::Assigned);
+        CHECK(db.GetAllClients().size() == 1);
+    }
+    removeDbFiles(path);
+}
+
+TEST_CASE("Товары склада и состав посылки сохраняются после перезапуска", "[database][warehouse]") {
+    const auto path = makeTempDbPath();
+    int client = 0, item = 0, id = 0;
+    const auto now = std::time(nullptr);
+    {
+        Database db(path.string());
+        client = db.AddClient(makeClient());
+        item = db.AddWarehouseItem({0, client, "TRACK-1", 7, now - 720, now - 360, 0});
+        id = db.AddShipment(Order(0, client, 0, 7, Transport::Car, OrderStatus::Assigned,
+            now, RouteResult(1000, 600), "Минск"), {item});
+        REQUIRE(id > 0);
+    }
+    {
+        Database db(path.string());
+        const auto items = db.GetWarehouseItems(client);
+        REQUIRE(items.size() == 1);
+        CHECK(items[0].tracking_number == "TRACK-1");
+        CHECK(items[0].weight_kg == 7);
+        CHECK(items[0].arrives_at == now - 360);
+        CHECK(items[0].order_id == id);
+        CHECK_FALSE(items[0].available());
+        // Доставленный товар нельзя использовать в следующей посылке.
+        REQUIRE(db.UpdateOrderStatus(id, OrderStatus::Delivered));
+        CHECK(db.ReleaseWarehouseItems(id));
+        CHECK_FALSE(db.GetWarehouseItems(client)[0].available());
+        CHECK(db.DeleteClient(client));
+        CHECK(db.GetWarehouseItems(client).empty());
+        CHECK(db.GetAllOrders().empty());
+    }
+    removeDbFiles(path);
+}
+
 TEST_CASE("Некорректный путь к базе данных не открывает соединение",
           "[database]") {
     const auto directory =
@@ -86,6 +165,27 @@ TEST_CASE("Некорректный путь к базе данных не от�
     CHECK_FALSE(db.isOpen());
 
     std::filesystem::remove_all(directory);
+}
+
+TEST_CASE("Поиск клиента по телефону учитывает формат старых записей", "[database][registration]") {
+    const auto path = makeTempDbPath();
+    int id;
+    {
+        Database db(path.string());
+        id = db.AddClient(makeClient("Иван", "+375 (29) 111-22-33"));
+        REQUIRE(id > 0);
+        // Старые дубли не удаляются: поиск возвращает первый ID.
+        REQUIRE(db.AddClient(makeClient("Другой", "375291112233")) > id);
+    }
+    {
+        Database db(path.string());
+        const auto found = db.GetClientByPhone("00375 29 1112233");
+        REQUIRE(found.has_value());
+        CHECK(found->Get_id() == id);
+        CHECK_FALSE(db.GetClientByPhone("+375291112234").has_value());
+        CHECK(db.GetAllClients().size() == 2);
+    }
+    removeDbFiles(path);
 }
 
 TEST_CASE("CRUD клиентов", "[database]") {
@@ -490,4 +590,145 @@ TEST_CASE("Данные сохраняются после переоткрыти
     }
 
     removeDbFiles(path);
+}
+
+namespace {
+struct DatabaseFailureFixture {
+    std::filesystem::path path = makeTempDbPath();
+    std::unique_ptr<Database> db = std::make_unique<Database>(path.string());
+
+    void execute(const char* sql) {
+        sqlite3* connection = nullptr;
+        REQUIRE(sqlite3_open(path.string().c_str(), &connection) == SQLITE_OK);
+        const int result = sqlite3_exec(connection, sql, nullptr, nullptr, nullptr);
+        sqlite3_close(connection);
+        REQUIRE(result == SQLITE_OK);
+    }
+    ~DatabaseFailureFixture() {
+        db.reset();
+        removeDbFiles(path);
+    }
+};
+}
+
+TEST_CASE_METHOD(DatabaseFailureFixture, "Повреждённая схема возвращает ошибки CRUD",
+                 "[database][errors]") {
+    SECTION("таблица клиентов отсутствует") {
+        execute("DROP TABLE clients;");
+        CHECK(db->AddClient(makeClient()) == -1);
+        CHECK_FALSE(db->GetClient(1).has_value());
+        CHECK(db->GetAllClients().empty());
+        CHECK_FALSE(db->DeleteClient(1));
+    }
+    SECTION("таблица курьеров отсутствует") {
+        execute("DROP TABLE couriers;");
+        CHECK(db->AddCourier(makeCourier("Иван", Transport::Car)) == -1);
+        CHECK_FALSE(db->GetCourier(1).has_value());
+        CHECK(db->GetAllCouriers().empty());
+        CHECK_FALSE(db->FindFreeCourier(Transport::Car).has_value());
+        CHECK_FALSE(db->UpdateCourierAvailability(1, true));
+        CHECK_FALSE(db->DeleteCourier(1));
+        // Стартовые машины не должны сохраняться, если курьеров создать нельзя.
+        CHECK_FALSE(db->SeedInitialData());
+        CHECK(db->GetAllVehicles().empty());
+    }
+    SECTION("таблица транспорта отсутствует") {
+        execute("DROP TABLE vehicles;");
+        CHECK(db->AddVehicle(makeVehicle(Transport::Car)) == -1);
+        CHECK_FALSE(db->GetVehicle(1).has_value());
+        CHECK(db->GetAllVehicles().empty());
+        CHECK_FALSE(db->UpdateVehicleAvailability(1, true));
+        CHECK_FALSE(db->DeleteVehicle(1));
+    }
+    SECTION("таблица заказов отсутствует") {
+        execute("DROP TABLE orders;");
+        CHECK(db->AddOrder(makeOrder(1, 0, 1, Transport::Car,
+            OrderStatus::Created, RouteResult(10, 10))) == -1);
+        CHECK_FALSE(db->GetOrder(1).has_value());
+        CHECK(db->GetAllOrders().empty());
+        CHECK(db->GetOrdersByClient(1).empty());
+        CHECK(db->GetActiveOrders().empty());
+        CHECK_FALSE(db->UpdateOrderStatus(1, OrderStatus::Delivered));
+        CHECK_FALSE(db->AssignCourierToOrder(1, 1));
+        CHECK_FALSE(db->DeleteOrder(1));
+        // Неудачный AddOrder не оставляет открытую транзакцию.
+        CHECK(db->BeginTransaction());
+        CHECK(db->Rollback());
+    }
+    SECTION("таблица маршрутов отсутствует") {
+        const int client = db->AddClient(makeClient());
+        execute("DROP TABLE routes;");
+        CHECK_FALSE(db->GetRoute(1).has_value());
+        CHECK(db->AddOrder(makeOrder(client, 0, 1, Transport::Car,
+            OrderStatus::Created, RouteResult(10, 10))) == -1);
+        // Восстановление схемы позволяет проверить откат частичной вставки.
+        db.reset();
+        db = std::make_unique<Database>(path.string());
+        CHECK(db->GetAllOrders().empty());
+        CHECK(db->GetAllClients().size() == 1);
+    }
+}
+
+TEST_CASE_METHOD(DatabaseFailureFixture, "Запрет записи не удаляет существующие данные",
+                 "[database][errors]") {
+    const int client = db->AddClient(makeClient());
+    const int courier = db->AddCourier(makeCourier("Иван", Transport::Car));
+    const int vehicle = db->AddVehicle(makeVehicle(Transport::Car));
+    const int order = db->AddOrder(makeOrder(client, courier, 1, Transport::Car,
+        OrderStatus::Assigned, RouteResult(10, 10)));
+    REQUIRE(order > 0);
+    // Триггеры моделируют отказ записи в БД, не меняя код репозитория.
+    execute(R"SQL(
+        CREATE TRIGGER no_client_insert BEFORE INSERT ON clients BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_client_delete BEFORE DELETE ON clients BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_courier_insert BEFORE INSERT ON couriers BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_courier_update BEFORE UPDATE ON couriers BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_courier_delete BEFORE DELETE ON couriers BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_vehicle_insert BEFORE INSERT ON vehicles BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_vehicle_update BEFORE UPDATE ON vehicles BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_vehicle_delete BEFORE DELETE ON vehicles BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_order_update BEFORE UPDATE ON orders BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+        CREATE TRIGGER no_order_delete BEFORE DELETE ON orders BEGIN SELECT RAISE(ABORT, 'write denied'); END;
+    )SQL");
+    CHECK(db->AddClient(makeClient()) == -1);
+    CHECK_FALSE(db->DeleteClient(client));
+    CHECK(db->AddCourier(makeCourier("Другой", Transport::Truck)) == -1);
+    CHECK_FALSE(db->UpdateCourierAvailability(courier, false));
+    CHECK_FALSE(db->DeleteCourier(courier));
+    CHECK(db->AddVehicle(makeVehicle(Transport::Truck)) == -1);
+    CHECK_FALSE(db->UpdateVehicleAvailability(vehicle, false));
+    CHECK_FALSE(db->DeleteVehicle(vehicle));
+    CHECK_FALSE(db->UpdateOrderStatus(order, OrderStatus::Delivered));
+    CHECK_FALSE(db->AssignCourierToOrder(order, courier));
+    CHECK_FALSE(db->DeleteOrder(order));
+    CHECK(db->GetAllClients().size() == 1);
+    CHECK(db->GetAllCouriers().size() == 1);
+    CHECK(db->GetAllVehicles().size() == 1);
+    REQUIRE(db->GetOrder(order).has_value());
+    CHECK(db->GetOrder(order)->Get_status() == OrderStatus::Assigned);
+}
+
+TEST_CASE_METHOD(DatabaseFailureFixture, "Невалидный маршрут откатывает весь заказ",
+                 "[database][errors]") {
+    const int client = db->AddClient(makeClient());
+    CHECK(db->AddOrder(makeOrder(client, 0, 1, Transport::Car,
+        OrderStatus::Created, RouteResult(-1, 10))) == -1);
+    CHECK(db->GetAllOrders().empty());
+    REQUIRE(db->BeginTransaction());
+    CHECK_FALSE(db->SeedInitialData());
+    CHECK(db->AddOrder(makeOrder(client, 0, 1, Transport::Car,
+        OrderStatus::Created, RouteResult(1, 10))) == -1);
+    REQUIRE(db->Rollback());
+    CHECK(db->AddOrder(makeOrder(client, 0, 1, Transport::Car,
+        OrderStatus::Created, RouteResult(1, 10))) > 0);
+}
+
+TEST_CASE_METHOD(DatabaseFailureFixture, "Закрытие базы откатывает незавершённую транзакцию",
+                 "[database][errors]") {
+    REQUIRE(db->BeginTransaction());
+    REQUIRE(db->AddClient(makeClient()) > 0);
+    db.reset();
+    db = std::make_unique<Database>(path.string());
+    CHECK(db->GetAllClients().empty());
+    CHECK(db->AddClient(makeClient()) > 0);
 }

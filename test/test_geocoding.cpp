@@ -6,6 +6,7 @@
 
 #include "GeocodingService.h"
 #include "RoutingService.h"
+#include "AddressSuggestions.h"
 
 TEST_CASE("Адрес кодируется для query-параметра", "[geocoding]") {
     CHECK(GeocodingService::urlEncode("Minsk") == "Minsk");
@@ -69,4 +70,38 @@ TEST_CASE("Ответ OSRM без маршрута отклоняется", "[ro
     CHECK_FALSE(RoutingService::parseResponse(
         R"({"code": "Ok"})", route));
     CHECK_FALSE(RoutingService::parseResponse("не json", route));
+}
+
+TEST_CASE("Подсказки адресов сопоставляются регулярными выражениями", "[addresses]") {
+    CHECK(AddressSuggestions::matches("мин ЛЕН", "Минск, улица Ленина, 12"));
+    CHECK(AddressSuggestions::matches("Лени минск", "Минск, улица Ленина"));
+    CHECK(AddressSuggestions::matches("ОРЕЛ", "Орёл"));
+    CHECK(AddressSuggestions::matches("МІН", "Мінск"));
+    CHECK(AddressSuggestions::matches("Минск, 12", "Минск, улица Ленина, 12"));
+    CHECK_FALSE(AddressSuggestions::matches("Гомель", "Минск, улица Ленина"));
+    CHECK_FALSE(AddressSuggestions::matches("   ", "Минск"));
+    // Пользовательский ввод — текст, а не исполняемый шаблон regex.
+    CHECK_FALSE(AddressSuggestions::matches(".*", "Минск"));
+    CHECK(AddressSuggestions::matches("12(а)", "Минск, Ленина, 12(а)"));
+    CHECK_FALSE(AddressSuggestions::matches("[", "Минск"));
+}
+
+TEST_CASE("Ответ Photon содержит адрес и координаты выбранной подсказки", "[addresses]") {
+    const auto result = AddressSuggestions::parseResponse(R"({"features":[
+        {"properties":{"city":"Минск","street":"Ленина","housenumber":"12"},
+         "geometry":{"coordinates":[27.56,53.90]}},
+        {"properties":{"city":"Минск","street":"Ленина","housenumber":"12"},
+         "geometry":{"coordinates":[27.56,53.90]}},
+        {"properties":{"city":"Некорректный"},"geometry":{"coordinates":[200,100]}},
+        {"properties":null},
+        {"properties":{"city":123},"geometry":{"coordinates":[27,53]}}
+    ]})");
+    REQUIRE(result.error.empty());
+    REQUIRE(result.addresses.size() == 1);
+    CHECK(result.addresses[0].label == "Минск, Ленина, 12");
+    CHECK(result.addresses[0].coordinates.longitude == 27.56);
+    CHECK(result.addresses[0].coordinates.latitude == 53.90);
+    CHECK_FALSE(AddressSuggestions::parseResponse("not JSON").error.empty());
+    CHECK_FALSE(AddressSuggestions::parseResponse(R"({"features":null})").error.empty());
+    CHECK(AddressSuggestions::parseResponse(R"({"features":[]})").addresses.empty());
 }

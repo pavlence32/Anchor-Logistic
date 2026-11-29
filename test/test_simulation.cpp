@@ -75,7 +75,8 @@ TEST_CASE_METHOD(Fixture, "Отмена во время симуляции не 
     Order order;
     REQUIRE(service.createOrder(client_id, 10.0, order));
 
-    SimulationEngine simulation(repository, 300ms, 1e9);
+    // created_at хранится в секундах: оставляем запас на округление времени.
+    SimulationEngine simulation(repository, 1500ms, 1e9);
     simulation.start();
     simulation.enqueue(order.Get_id());
     std::this_thread::sleep_for(20ms);
@@ -182,4 +183,42 @@ TEST_CASE("Проверка аргументов симуляции", "[simulati
         REQUIRE_THROWS_AS(simulation.subscribe(nullptr),
                           std::invalid_argument);
     }
+}
+
+TEST_CASE("Простой приложения учитывается при восстановлении доставки",
+          "[simulation]") {
+    FakeRepository repository;
+    const int courier = repository.addCourier("Иван", Transport::Car, false);
+    const int id = repository.addOrder(Order(0, 1, courier, 1.0, Transport::Car,
+        OrderStatus::Assigned, std::time(nullptr) - 3600,
+        RouteResult{1000.0, 600.0}));
+    SimulationEngine simulation(repository, 30s, 1.0);
+    simulation.resumeActiveOrders();
+    simulation.start();
+    simulation.waitUntilIdle();
+    simulation.stop();
+    CHECK(repository.order(id).Get_status() == OrderStatus::Delivered);
+    CHECK(repository.courier(courier).Is_available());
+}
+
+TEST_CASE("Долгий маршрут не блокирует доставку другой посылки", "[simulation]") {
+    FakeRepository repository;
+    const auto created = std::time(nullptr) - 60;
+    const int slow = repository.addOrder(Order(0, 1, 0, 1.0, Transport::Car,
+        OrderStatus::InTransit, created, RouteResult{10000.0, 3600.0}));
+    const int fast = repository.addOrder(Order(0, 1, 0, 1.0, Transport::Car,
+        OrderStatus::Assigned, created, RouteResult{100.0, 10.0}));
+    SimulationEngine simulation(repository, 10ms, 1.0);
+    simulation.resumeActiveOrders();
+    simulation.start();
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (repository.order(fast).Get_status() != OrderStatus::Delivered &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(10ms);
+    }
+    simulation.stop();
+    CHECK(repository.order(fast).Get_status() == OrderStatus::Delivered);
+    CHECK(repository.order(slow).Get_status() == OrderStatus::InTransit);
+    CHECK(simulation.deliveryProgress(repository.order(slow)) > 0.0);
+    CHECK(simulation.deliveryProgress(repository.order(slow)) < 1.0);
 }

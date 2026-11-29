@@ -84,10 +84,12 @@ private:
     OrderStatus status;
     std::time_t created_at;
     RouteResult route;
+    std::string destination_address;
 public:
     Order();
     Order(int id, int client_id, int courier_id, double weight_kg, Transport transport,
-          OrderStatus status, std::time_t created_at, RouteResult route);
+          OrderStatus status, std::time_t created_at, RouteResult route,
+          std::string destination_address = {});
     int Get_id() const;
     int Get_client_id() const;
     int Get_courier_id() const;
@@ -96,6 +98,21 @@ public:
     OrderStatus Get_status() const;
     std::time_t Get_created_at() const;
     RouteResult Get_route() const;
+    const std::string& Get_destination_address() const;
     void Set_status(OrderStatus status);
     void Set_id(int value);
+};
+
+struct WarehouseItem {
+    int id = 0;
+    int client_id = 0;
+    std::string tracking_number;
+    int weight_kg = 0;
+    std::time_t registered_at = 0;
+    std::time_t arrives_at = 0;
+    int order_id = 0;
+
+    bool available(std::time_t now = std::time(nullptr)) const {
+        return order_id == 0 && arrives_at <= now;
+    }
 };

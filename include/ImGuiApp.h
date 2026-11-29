@@ -2,9 +2,13 @@
 
 #include <chrono>
 #include <functional>
+#include <future>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <vector>
+
+#include "AddressSuggestions.h"
 
 class IRepository;
 class LogisticService;
@@ -30,6 +34,19 @@ public:
     void pushStatusLog(const std::string& message);
 
 private:
+    struct AddressInput {
+        char text[1024]{};
+        std::string query;
+        std::string requested_query;
+        std::string error;
+        std::vector<AddressSuggestion> suggestions;
+        std::optional<AddressSuggestion> selected;
+        std::future<AddressSearchResult> pending;
+        std::chrono::steady_clock::time_point changed_at{};
+        std::chrono::steady_clock::time_point requested_at{};
+        bool open = false;
+    };
+    void renderAddressInput(const char* label, AddressInput& input);
     bool loadCyrillicFont();
     void refreshOrdersCache(bool force = false);
     void renderFrame();
@@ -37,6 +54,7 @@ private:
     void renderOrderSection();
     void renderOrdersTableSection();
     void renderSimulationSection();
+    void renderWarehouseSection();
 
     int width_;
     int height_;
@@ -51,15 +69,22 @@ private:
 
     int client_id_input_ = 1;
     int active_client_id_ = 0;
+    bool registration_mode_ = false;
+    int page_ = 0;
     std::string active_client_info_;
 
     char reg_name_[128]{};
     char reg_phone_[64]{};
-    char reg_address_[256]{};
+    AddressInput reg_address_;
+    AddressInput delivery_address_;
+    bool use_account_address_ = true;
     std::string client_status_message_;
     bool client_status_is_error_ = false;
 
     double order_weight_kg_ = 1.0;
+    char tracking_input_[128]{};
+    std::vector<int> selected_item_ids_;
+    std::string warehouse_message_;
     int cancel_order_id_input_ = 1;
     std::string order_status_message_;
     bool order_status_is_error_ = false;

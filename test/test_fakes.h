@@ -12,6 +12,7 @@
 #include "LogisticService.h"
 #include "interface.h"
 #include "models.h"
+#include "phone.h"
 
 namespace test_support {
 
@@ -32,6 +33,17 @@ public:
             return false;
         out = it->second;
         return true;
+    }
+
+    bool findClientByPhone(const std::string& phone, Client& out) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& entry : clients_) {
+            if (normalizePhone(entry.second.Get_phone()) == normalizePhone(phone)) {
+                out = entry.second;
+                return true;
+            }
+        }
+        return false;
     }
 
     std::vector<Courier> getCouriers() override {
@@ -100,6 +112,48 @@ public:
         return result;
     }
 
+    int addWarehouseItem(const WarehouseItem& item) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& entry : warehouse_) {
+            if (entry.second.tracking_number == item.tracking_number)
+                throw std::invalid_argument("Трек уже добавлен");
+        }
+        WarehouseItem stored = item;
+        stored.id = next_item_++;
+        warehouse_[stored.id] = stored;
+        return stored.id;
+    }
+
+    std::vector<WarehouseItem> getWarehouseItems(int client_id) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<WarehouseItem> result;
+        for (const auto& entry : warehouse_)
+            if (entry.second.client_id == client_id) result.push_back(entry.second);
+        return result;
+    }
+
+    int addShipment(const Order& order, const std::vector<int>& ids) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (int id : ids) {
+            const auto it = warehouse_.find(id);
+            if (it == warehouse_.end() || !it->second.available() ||
+                it->second.client_id != order.Get_client_id())
+                throw std::invalid_argument("Товар недоступен");
+        }
+        const int order_id = next_order_++;
+        Order stored = order;
+        stored.Set_id(order_id);
+        orders_[order_id] = stored;
+        for (int id : ids) warehouse_[id].order_id = order_id;
+        return order_id;
+    }
+
+    void releaseWarehouseItems(int order_id) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& entry : warehouse_)
+            if (entry.second.order_id == order_id) entry.second.order_id = 0;
+    }
+
     // Вспомогательные методы для проверок в тестах.
     Order order(int id) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -129,6 +183,8 @@ private:
     int next_client_{1};
     int next_courier_{1};
     int next_order_{1};
+    std::map<int, WarehouseItem> warehouse_;
+    int next_item_{1};
 };
 
 class StubGeocoder final : public IGeocoder {
@@ -150,8 +206,10 @@ public:
 
 class StubRouteProvider final : public IRouteProvider {
 public:
-    bool getRoute(Coordinates, Coordinates, RouteResult &out) override {
+    bool getRoute(Coordinates from, Coordinates to, RouteResult &out) override {
         ++calls;
+        last_from = from;
+        last_to = to;
         if (!succeeds)
             return false;
         out = route;
@@ -160,6 +218,8 @@ public:
 
     bool succeeds{true};
     RouteResult route{4200.0, 600.0};
+    Coordinates last_from;
+    Coordinates last_to;
     int calls{0};
 };
 

@@ -146,9 +146,37 @@ bool Database::CreateTables() {
 
         CREATE INDEX IF NOT EXISTS idx_vehicles_available
             ON vehicles(type, is_available);
+
+        CREATE TABLE IF NOT EXISTS warehouse_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+            tracking_number TEXT NOT NULL UNIQUE,
+            weight_kg INTEGER NOT NULL CHECK (weight_kg BETWEEN 1 AND 10),
+            registered_at INTEGER NOT NULL,
+            arrives_at INTEGER NOT NULL,
+            order_id INTEGER REFERENCES orders(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_warehouse_client ON warehouse_items(client_id);
     )SQL";
 
-    return Execute(schema);
+    if (!Execute(schema)) return false;
+
+    // Совместимость с базами, созданными до добавления адреса получателя.
+    bool has_destination = false;
+    {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "PRAGMA table_info(orders);", -1, &stmt, nullptr) != SQLITE_OK)
+            return false;
+        db_internal::StatementGuard guard(stmt);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            if (db_internal::ColumnText(stmt, 1) == "destination_address")
+                has_destination = true;
+        }
+    }
+    return has_destination || Execute(
+        "ALTER TABLE orders ADD COLUMN destination_address TEXT NOT NULL DEFAULT '';"
+        "UPDATE orders SET destination_address = COALESCE("
+        "(SELECT address FROM clients WHERE clients.id = orders.client_id), '');");
 }
 
 OrderStatus Database::StatusFromString(const std::string& value) {
