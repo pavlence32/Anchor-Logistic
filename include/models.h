@@ -22,6 +22,7 @@ struct RouteResult
     double distance_m;
     double duration_s;
     std::vector<RouteCheckpoint> checkpoints;
+    std::vector<Coordinates> geometry;
     RouteResult();
     RouteResult(double distance_m, double duration_s);
 };

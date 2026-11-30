@@ -20,6 +20,7 @@
 #endif
 
 #include "LogisticService.h"
+#include "RouteMapView.h"
 #include "events.h"
 #include "interface.h"
 #include "models.h"
@@ -1296,6 +1297,16 @@ void ImGuiApp::renderOrderCard(const Order& order,
         break;
     }
 
+    ImGui::Spacing();
+    if (ghostButton(map_order_id_ == order.Get_id() ? "Скрыть карту" : "Показать карту", ImVec2(170, 34)))
+        map_order_id_ = map_order_id_ == order.Get_id() ? 0 : order.Get_id();
+    if (map_order_id_ == order.Get_id()) {
+        if (!route_map_) route_map_ = std::make_unique<RouteMapView>();
+        const double progress = order.Get_status() == OrderStatus::Delivered ? 1.0 :
+            (order.Get_status() == OrderStatus::InTransit && simulation_ ? simulation_->deliveryProgress(order) : 0.0);
+        route_map_->draw(order.Get_route(), progress, order.Get_transport(), order.Get_status() == OrderStatus::Cancelled);
+    }
+
     ImGui::EndChild();
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(2);
@@ -1677,6 +1688,7 @@ void ImGuiApp::shutdown() {
         return;
     }
 
+    if (route_map_) route_map_->clear();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();

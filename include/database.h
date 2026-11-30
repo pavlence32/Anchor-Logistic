@@ -79,4 +79,5 @@ private:
     static Transport TransportFromString(const std::string& value);
     Order ReadOrder(sqlite3_stmt* stmt);
     std::vector<RouteCheckpoint> ReadCheckpoints(int order_id);
+    std::vector<Coordinates> ReadGeometry(int order_id);
 };

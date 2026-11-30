@@ -115,6 +115,9 @@ TEST_CASE("Города контрольных точек следуют гео�
         ]}
     }]})", route));
     REQUIRE(route.checkpoints.size() == 2);
+    REQUIRE(route.geometry.size() == 4);
+    CHECK(route.geometry.front().longitude == 27.5615);
+    CHECK(route.geometry.back().longitude == 13.4050);
     CHECK(route.checkpoints[0].name == "Brest");
     CHECK(route.checkpoints[1].name == "Warsaw");
     CHECK(route.checkpoints[0].fraction > 0);

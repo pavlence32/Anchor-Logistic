@@ -31,7 +31,8 @@ double distanceKm(Coordinates a, Coordinates b) {
     return 12742.0 * std::asin(std::sqrt(std::clamp(h, 0.0, 1.0)));
 }
 
-std::vector<RouteCheckpoint> routeCheckpoints(const nlohmann::json& route) {
+std::vector<RouteCheckpoint> routeCheckpoints(const nlohmann::json& route,
+                                             std::vector<Coordinates>& points) {
     // Названия — ориентиры из небольшого справочника, а не GPS-события.
     struct City { const char* name; double lon; double lat; };
     static const City cities[] = {
@@ -54,7 +55,6 @@ std::vector<RouteCheckpoint> routeCheckpoints(const nlohmann::json& route) {
         {"Sao Paulo", -46.6333, -23.5505}, {"Buenos Aires", -58.3816, -34.6037},
         {"Sydney", 151.2093, -33.8688}, {"Melbourne", 144.9631, -37.8136}
     };
-    std::vector<Coordinates> points;
     if (route.contains("geometry") && route["geometry"].is_object() &&
         route["geometry"].contains("coordinates") && route["geometry"]["coordinates"].is_array()) {
         for (const auto& point : route["geometry"]["coordinates"]) {
@@ -126,7 +126,7 @@ bool RoutingService::parseResponse(const std::string &body, RouteResult &out)
         return false;
 
     out = RouteResult(distance, duration);
-    out.checkpoints = routeCheckpoints(route);
+    out.checkpoints = routeCheckpoints(route, out.geometry);
     return true;
 }
 

@@ -25,6 +25,7 @@ Order Database::ReadOrder(sqlite3_stmt* stmt) {
         sqlite3_column_double(stmt, 8)
     );
     route.checkpoints = ReadCheckpoints(sqlite3_column_int(stmt, 0));
+    route.geometry = ReadGeometry(sqlite3_column_int(stmt, 0));
 
     return Order(
         sqlite3_column_int(stmt, 0),
@@ -71,7 +72,30 @@ bool Database::InsertRoute(int orderId, const RouteResult& route) {
         sqlite3_bind_double(checkpoint, 4, route.checkpoints[i].fraction);
         if (sqlite3_step(checkpoint) != SQLITE_DONE) return false;
     }
+    for (std::size_t i = 0; i < route.geometry.size(); ++i) {
+        sqlite3_stmt* point = nullptr;
+        if (sqlite3_prepare_v2(db_, "INSERT INTO route_geometry (order_id, point_index, longitude, latitude) "
+            "VALUES (?, ?, ?, ?);", -1, &point, nullptr) != SQLITE_OK) return false;
+        db_internal::StatementGuard point_guard(point);
+        sqlite3_bind_int(point, 1, orderId);
+        sqlite3_bind_int(point, 2, static_cast<int>(i));
+        sqlite3_bind_double(point, 3, route.geometry[i].longitude);
+        sqlite3_bind_double(point, 4, route.geometry[i].latitude);
+        if (sqlite3_step(point) != SQLITE_DONE) return false;
+    }
     return true;
+}
+
+std::vector<Coordinates> Database::ReadGeometry(int order_id) {
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "SELECT longitude, latitude FROM route_geometry "
+        "WHERE order_id = ? ORDER BY point_index;", -1, &stmt, nullptr) != SQLITE_OK) return {};
+    db_internal::StatementGuard guard(stmt);
+    sqlite3_bind_int(stmt, 1, order_id);
+    std::vector<Coordinates> geometry;
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        geometry.emplace_back(sqlite3_column_double(stmt, 0), sqlite3_column_double(stmt, 1));
+    return geometry;
 }
 
 std::vector<RouteCheckpoint> Database::ReadCheckpoints(int order_id) {
@@ -335,6 +359,7 @@ std::optional<RouteResult> Database::GetRoute(int orderId) {
             sqlite3_column_double(stmt, 1)
         );
         route.checkpoints = ReadCheckpoints(orderId);
+        route.geometry = ReadGeometry(orderId);
         return route;
     }
 

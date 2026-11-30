@@ -143,6 +143,14 @@ bool Database::CreateTables() {
             PRIMARY KEY (order_id, position)
         );
 
+        CREATE TABLE IF NOT EXISTS route_geometry (
+            order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+            point_index INTEGER NOT NULL,
+            longitude REAL NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+            latitude REAL NOT NULL CHECK (latitude BETWEEN -90 AND 90),
+            PRIMARY KEY (order_id, point_index)
+        );
+
         CREATE INDEX IF NOT EXISTS idx_orders_status
             ON orders(status);
 

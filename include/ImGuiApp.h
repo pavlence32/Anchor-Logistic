@@ -5,6 +5,7 @@
 #include <future>
 #include <optional>
 #include <mutex>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,7 @@ struct ImFont;
 class IRepository;
 class LogisticService;
 class SimulationEngine;
+class RouteMapView;
 struct GLFWwindow;
 
 class ImGuiApp {
@@ -132,6 +134,8 @@ private:
     std::vector<Order> cached_orders_;
     int cached_orders_client_id_ = 0;
     std::chrono::steady_clock::time_point last_orders_refresh_{};
+    std::unique_ptr<RouteMapView> route_map_;
+    int map_order_id_ = 0;
 
     mutable std::mutex events_mutex_;
     std::vector<std::string> recent_events_;

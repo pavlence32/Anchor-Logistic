@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
 project(AnchorLogistic LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -40,6 +44,14 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(imgui)
 
+# PNG-декодер для тайлов мини-карты (фиксированная версия stb).
+FetchContent_Declare(stb
+    URL https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799
+    URL_HASH SHA256=87e9ecd2d2e0cb8fa35bf5a93ea6ca3999595ea4f0a4738ed1aac0a34cbd4da9
+    TIMEOUT 60
+)
+FetchContent_MakeAvailable(stb)
+
 if(TARGET SQLite3::SQLite3)
     set(SQLITE3_TARGET SQLite3::SQLite3)
 else()
@@ -59,6 +71,7 @@ add_library(anchor_core STATIC
     src/GeocodingService.cpp
     src/AddressSuggestions.cpp
     src/RoutingService.cpp
+    src/RouteMap.cpp
 )
 
 target_include_directories(anchor_core
@@ -104,10 +117,13 @@ target_link_libraries(imgui_ui PUBLIC
 add_executable(anchor_logistic
     src/main.cpp
     src/ImGuiApp.cpp
+    src/RouteMapView.cpp
 )
 target_include_directories(anchor_logistic PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+target_include_directories(anchor_logistic SYSTEM PRIVATE ${stb_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+target_compile_definitions(anchor_logistic PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
 target_link_libraries(anchor_logistic PRIVATE
     anchor_core
     imgui_ui
@@ -134,6 +150,7 @@ if(BUILD_TESTING)
             test/test_geocoding.cpp
             test/test_http_services.cpp
             test/test_warehouse.cpp
+            test/test_route_map.cpp
         )
         target_include_directories(anchor_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
         target_include_directories(anchor_tests SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
