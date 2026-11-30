@@ -197,9 +197,20 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input) {
     const bool edited = ImGui::InputText(label, input.text, sizeof(input.text));
     const bool field_hovered = ImGui::IsItemHovered();
     if (ImGui::IsItemActivated()) input.open = true;
+    // InputText может вернуть старый текст в кадре потери фокуса. Применяем выбор
+    // после обработки этого состояния, чтобы он не перезаписал выбранный адрес.
+    const bool applying_selection = input.pending_selection.has_value();
+    if (applying_selection) {
+        input.selected = std::move(input.pending_selection);
+        input.pending_selection.reset();
+        std::snprintf(input.text, sizeof(input.text), "%s", input.selected->label.c_str());
+        input.query = input.selected->label;
+        input.error.clear();
+        input.open = false;
+    }
     const auto now = std::chrono::steady_clock::now();
     const std::string text(input.text);
-    if (edited || text != input.query) {
+    if (!applying_selection && (edited || text != input.query)) {
         input.query = text;
         input.changed_at = now;
         input.selected.reset();
@@ -263,7 +274,11 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input) {
                 const float height = ImGui::CalcTextSize(suggestion.label.c_str(), nullptr,
                     false, ImGui::GetContentRegionAvail().x).y;
                 const ImVec2 position = ImGui::GetCursorPos();
-                const bool chosen = ImGui::Selectable("##address", false, 0, ImVec2(0, height));
+                const bool activated = ImGui::Selectable("##address", false, 0, ImVec2(0, height));
+                // Выбираем и по нажатию: потеря фокуса поля или обновление выдачи
+                // между нажатием и отпусканием мыши не должны терять клик.
+                const bool chosen = activated || (fits && ImGui::IsItemHovered(
+                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseClicked(0));
                 const ImVec2 next_position = ImGui::GetCursorPos();
                 ImGui::SetCursorPos(position);
                 ImGui::TextWrapped("%s", suggestion.label.c_str());
@@ -274,11 +289,13 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input) {
                     std::snprintf(input.text, sizeof(input.text), "%s", suggestion.label.c_str());
                     input.query = suggestion.label;
                     input.selected = suggestion;
+                    input.pending_selection = suggestion;
                     input.open = false;
                     break;
                 }
             }
-            const bool list_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+            const bool list_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
+                ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
             ImGui::EndChild();
             if (ImGui::IsMouseClicked(0) && !field_hovered && !list_hovered)
                 input.open = false;
@@ -347,6 +364,7 @@ void ImGuiApp::renderClientSection() {
             reg_phone_[0] = '\0';
             reg_address_.text[0] = '\0';
             reg_address_.selected.reset();
+            reg_address_.pending_selection.reset();
             reg_address_.open = false;
             client_status_message_ =
                 "Ваш ID: " + std::to_string(new_id) +
@@ -738,6 +756,7 @@ void ImGuiApp::renderFrame() {
             delivery_address_.text[0] = '\0';
             delivery_address_.query.clear();
             delivery_address_.selected.reset();
+            delivery_address_.pending_selection.reset();
             delivery_address_.suggestions.clear();
             if (!delivery_address_.pending.valid()) delivery_address_.requested_query.clear();
             delivery_address_.open = false;

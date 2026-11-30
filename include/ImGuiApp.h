@@ -41,6 +41,7 @@ private:
         std::string error;
         std::vector<AddressSuggestion> suggestions;
         std::optional<AddressSuggestion> selected;
+        std::optional<AddressSuggestion> pending_selection;
         std::future<AddressSearchResult> pending;
         std::chrono::steady_clock::time_point changed_at{};
         std::chrono::steady_clock::time_point requested_at{};
