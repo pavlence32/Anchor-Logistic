@@ -40,7 +40,7 @@ private:
         Orders,
         Shipment,
         Warehouse,
-        Simulation
+        Journal
     };
 
     struct AddressInput {
@@ -78,7 +78,7 @@ private:
                          const std::vector<WarehouseItem>& items);
     void renderShipmentPage();
     void renderWarehousePage();
-    void renderSimulationPage();
+    void renderJournalPage();
     void renderEmptyState(const char* title, const char* hint);
     void navItem(const char* label, Page page);
 

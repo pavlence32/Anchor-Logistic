@@ -185,6 +185,44 @@ TEST_CASE("Проверка аргументов симуляции", "[simulati
     }
 }
 
+TEST_CASE("Журнал показывает только уже пройденные точки и восстанавливается по времени", "[journal]") {
+    FakeRepository repository;
+    SimulationEngine simulation(repository, 30s, 1.0);
+    RouteResult route(1000, 120);
+    route.checkpoints = {{"Warsaw", 0.75}, {"Brest", 0.25}, {"Invalid", 2.0}};
+    Order order(1, 1, 1, 5, Transport::Car, OrderStatus::Assigned, 1000, route, "Berlin, Germany");
+    CHECK(simulation.deliveryJournal(order, 999).empty());
+    CHECK(simulation.deliveryJournal(order, 1000).size() == 1);
+    CHECK(simulation.deliveryJournal(order, 1029).size() == 1);
+    CHECK(simulation.deliveryJournal(order, 1030).size() == 2);
+    const auto middle = simulation.deliveryJournal(order, 1060);
+    REQUIRE(middle.size() == 3);
+    CHECK(middle.back().message.find("Brest") != std::string::npos);
+    CHECK(middle.back().timestamp == 1060);
+    const auto finished = simulation.deliveryJournal(order, 1150);
+    REQUIRE(finished.size() == 5);
+    CHECK(finished[3].message.find("Warsaw") != std::string::npos);
+    CHECK(finished.back().message.find("Berlin, Germany") != std::string::npos);
+    CHECK(finished.back().timestamp == 1150);
+    // Новый движок строит ту же историю без прежнего сеанса и событий в памяти.
+    SimulationEngine restarted(repository, 30s, 1.0);
+    CHECK(restarted.deliveryJournal(order, 1150).size() == finished.size());
+    order.Set_status(OrderStatus::Cancelled);
+    CHECK(simulation.deliveryJournal(order, 2000).size() == 2);
+    CHECK(simulation.deliveryJournal(order, 2000).back().timestamp == 0);
+    order.Set_status(OrderStatus::Created);
+    CHECK(simulation.deliveryJournal(order, 2000).size() == 1);
+}
+
+TEST_CASE("Журнал старого заказа без геометрии получает расчётные контрольные точки", "[journal]") {
+    FakeRepository repository;
+    SimulationEngine simulation(repository, 30s, 1.0);
+    Order order(1, 1, 1, 5, Transport::Car, OrderStatus::InTransit, 1000, RouteResult(1000, 120));
+    const auto log = simulation.deliveryJournal(order, 1120);
+    REQUIRE(log.size() == 5);
+    CHECK(log.back().message.find("3") != std::string::npos);
+}
+
 TEST_CASE("Простой приложения учитывается при восстановлении доставки",
           "[simulation]") {
     FakeRepository repository;

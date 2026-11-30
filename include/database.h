@@ -77,5 +77,6 @@ private:
 
     static OrderStatus StatusFromString(const std::string& value);
     static Transport TransportFromString(const std::string& value);
-    static Order ReadOrder(sqlite3_stmt* stmt);
+    Order ReadOrder(sqlite3_stmt* stmt);
+    std::vector<RouteCheckpoint> ReadCheckpoints(int order_id);
 };

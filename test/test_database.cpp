@@ -73,6 +73,32 @@ TEST_CASE("Database открывает соединение и создаёт п
     CHECK(db.GetAllOrders().empty());
 }
 
+TEST_CASE("Контрольные точки маршрута сохраняются вместе с заказом", "[database][journal]") {
+    const auto path = makeTempDbPath();
+    int id;
+    {
+        Database db(path.string());
+        const int client = db.AddClient(makeClient());
+        RouteResult route(100000, 3600);
+        route.checkpoints = {{"Brest", 0.25}, {"Warsaw", 0.75}};
+        id = db.AddOrder(Order(0, client, 0, 5, Transport::Car, OrderStatus::Assigned,
+            std::time(nullptr), route));
+        REQUIRE(id > 0);
+    }
+    {
+        Database db(path.string());
+        REQUIRE(db.GetOrder(id).has_value());
+        const auto checkpoints = db.GetOrder(id)->Get_route().checkpoints;
+        REQUIRE(checkpoints.size() == 2);
+        CHECK(checkpoints[0].name == "Brest");
+        CHECK(checkpoints[1].fraction == 0.75);
+        REQUIRE(db.GetRoute(id).has_value());
+        CHECK(db.GetRoute(id)->checkpoints.size() == 2);
+        CHECK(db.DeleteOrder(id));
+    }
+    removeDbFiles(path);
+}
+
 TEST_CASE("Адрес получателя сохраняется после перезапуска", "[database][addresses]") {
     const auto path = makeTempDbPath();
     int order_id = 0;

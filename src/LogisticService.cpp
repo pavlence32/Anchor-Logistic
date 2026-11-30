@@ -301,6 +301,43 @@ void SimulationEngine::waitUntilIdle()
     });
 }
 
+std::vector<DeliveryJournalEntry> SimulationEngine::deliveryJournal(const Order& order,
+    std::time_t now) const {
+    using namespace std::chrono;
+    std::vector<DeliveryJournalEntry> entries;
+    const auto created = system_clock::from_time_t(order.Get_created_at());
+    const auto current = system_clock::from_time_t(now);
+    if (created > current) return entries;
+    entries.push_back({order.Get_created_at(), "Посылка принята на складе в Minsk"});
+    if (order.Get_status() == OrderStatus::Cancelled) {
+        entries.push_back({0, "Отправка отменена, товары возвращены на склад"});
+        return entries;
+    }
+    if (order.Get_status() == OrderStatus::Created) return entries;
+    const auto departure = created + step_;
+    if (departure > current) return entries;
+    entries.push_back({system_clock::to_time_t(departure), "Посылка отправлена со склада"});
+    const auto delay = deliveryDelay(order);
+    auto checkpoints = order.Get_route().checkpoints;
+    if (checkpoints.empty())
+        checkpoints = {{"Транзитный пункт 1", 0.25}, {"Транзитный пункт 2", 0.50},
+                       {"Транзитный пункт 3", 0.75}};
+    std::sort(checkpoints.begin(), checkpoints.end(),
+        [](const RouteCheckpoint& a, const RouteCheckpoint& b) { return a.fraction < b.fraction; });
+    for (const auto& checkpoint : checkpoints) {
+        if (!(checkpoint.fraction > 0 && checkpoint.fraction < 1)) continue;
+        const auto passed = departure + milliseconds(static_cast<long long>(delay.count() * checkpoint.fraction));
+        if (passed <= current)
+            entries.push_back({system_clock::to_time_t(passed),
+                "Пройдена контрольная точка: " + checkpoint.name});
+    }
+    const auto arrival = departure + delay;
+    if (arrival <= current)
+        entries.push_back({system_clock::to_time_t(arrival),
+            "Посылка доставлена: " + order.Get_destination_address()});
+    return entries;
+}
+
 bool SimulationEngine::sleepWhileActive(std::chrono::milliseconds duration)
 {
     std::unique_lock<std::mutex> lock(mutex_);

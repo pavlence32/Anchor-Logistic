@@ -135,6 +135,14 @@ bool Database::CreateTables() {
                 ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS route_checkpoints (
+            order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            fraction REAL NOT NULL CHECK (fraction > 0 AND fraction < 1),
+            PRIMARY KEY (order_id, position)
+        );
+
         CREATE INDEX IF NOT EXISTS idx_orders_status
             ON orders(status);
 

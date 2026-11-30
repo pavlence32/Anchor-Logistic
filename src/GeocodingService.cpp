@@ -128,7 +128,7 @@ bool GeocodingService::geocode(const std::string &address, Coordinates &out)
 
     const std::string path =
         "/search?q=" + urlEncode(address) +
-        "&format=json&limit=1&countrycodes=by";
+        "&format=json&limit=1&accept-language=en";
 
     httplib::Client client(base_url_);
     client.set_connection_timeout(timeout_seconds_, 0);
@@ -136,7 +136,7 @@ bool GeocodingService::geocode(const std::string &address, Coordinates &out)
 
     const httplib::Result result =
         client.Get(path, {{"User-Agent", user_agent_},
-                          {"Accept", "application/json"}});
+                          {"Accept", "application/json"}, {"Accept-Language", "en"}});
     if (!result)
     {
         last_error_ = "Не удалось подключиться к Nominatim: " +

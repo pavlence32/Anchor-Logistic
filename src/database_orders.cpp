@@ -20,10 +20,11 @@ Order Database::ReadOrder(sqlite3_stmt* stmt) {
                               ? 0
                               : sqlite3_column_int(stmt, 2);
 
-    const RouteResult route(
+    RouteResult route(
         sqlite3_column_double(stmt, 7),
         sqlite3_column_double(stmt, 8)
     );
+    route.checkpoints = ReadCheckpoints(sqlite3_column_int(stmt, 0));
 
     return Order(
         sqlite3_column_int(stmt, 0),
@@ -59,7 +60,31 @@ bool Database::InsertRoute(int orderId, const RouteResult& route) {
         return false;
     }
 
+    for (std::size_t i = 0; i < route.checkpoints.size(); ++i) {
+        sqlite3_stmt* checkpoint = nullptr;
+        if (sqlite3_prepare_v2(db_, "INSERT INTO route_checkpoints (order_id, position, name, fraction) "
+            "VALUES (?, ?, ?, ?);", -1, &checkpoint, nullptr) != SQLITE_OK) return false;
+        db_internal::StatementGuard checkpoint_guard(checkpoint);
+        sqlite3_bind_int(checkpoint, 1, orderId);
+        sqlite3_bind_int(checkpoint, 2, static_cast<int>(i));
+        sqlite3_bind_text(checkpoint, 3, route.checkpoints[i].name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_double(checkpoint, 4, route.checkpoints[i].fraction);
+        if (sqlite3_step(checkpoint) != SQLITE_DONE) return false;
+    }
     return true;
+}
+
+std::vector<RouteCheckpoint> Database::ReadCheckpoints(int order_id) {
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "SELECT name, fraction FROM route_checkpoints "
+        "WHERE order_id = ? ORDER BY position;", -1, &stmt, nullptr) != SQLITE_OK)
+        return {};
+    db_internal::StatementGuard guard(stmt);
+    sqlite3_bind_int(stmt, 1, order_id);
+    std::vector<RouteCheckpoint> checkpoints;
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        checkpoints.push_back({db_internal::ColumnText(stmt, 0), sqlite3_column_double(stmt, 1)});
+    return checkpoints;
 }
 
 int Database::AddOrder(const Order& order) {
@@ -305,10 +330,12 @@ std::optional<RouteResult> Database::GetRoute(int orderId) {
     sqlite3_bind_int(stmt, 1, orderId);
 
     if (sqlite3_step(stmt) == SQLITE_ROW) {
-        return RouteResult(
+        RouteResult route(
             sqlite3_column_double(stmt, 0),
             sqlite3_column_double(stmt, 1)
         );
+        route.checkpoints = ReadCheckpoints(orderId);
+        return route;
     }
 
     return std::nullopt;
