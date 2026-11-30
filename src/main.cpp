@@ -115,7 +115,7 @@ int main() {
     SimulationEngine simulation(repo, std::chrono::seconds(30), 1.0);
 
     ImGuiApp app(
-        1024, 720, "Anchor Logistic", logistics, repo, &simulation,
+        1280, 820, "Anchor Logistic", logistics, repo, &simulation,
         [&router]() { return router.lastError(); });
 
     if (!app.init()) {

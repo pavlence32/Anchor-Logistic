@@ -9,7 +9,9 @@
 #include <vector>
 
 #include "AddressSuggestions.h"
+#include "models.h"
 
+struct ImFont;
 class IRepository;
 class LogisticService;
 class SimulationEngine;
@@ -34,6 +36,13 @@ public:
     void pushStatusLog(const std::string& message);
 
 private:
+    enum class Page {
+        Orders,
+        Shipment,
+        Warehouse,
+        Simulation
+    };
+
     struct AddressInput {
         char text[1024]{};
         std::string query;
@@ -46,16 +55,37 @@ private:
         std::chrono::steady_clock::time_point changed_at{};
         std::chrono::steady_clock::time_point requested_at{};
         bool open = false;
+        bool popup_requested = false;
     };
-    void renderAddressInput(const char* label, AddressInput& input);
-    bool loadCyrillicFont();
-    void refreshOrdersCache(bool force = false);
+
+    void applyTheme();
+    bool loadFonts();
+
     void renderFrame();
-    void renderClientSection();
-    void renderOrderSection();
-    void renderOrdersTableSection();
-    void renderSimulationSection();
-    void renderWarehouseSection();
+    void renderBackground();
+    void renderAuthScreen();
+    void renderLoginForm();
+    void renderRegistrationForm();
+    void renderShell();
+    void renderHeader();
+    void renderSidebar();
+    void renderContent();
+
+    void renderPageHeader(const char* title, const char* subtitle);
+    void renderAlert(const std::string& message, bool is_error);
+    void renderOrdersPage();
+    void renderOrderCard(const Order& order,
+                         const std::vector<WarehouseItem>& items);
+    void renderShipmentPage();
+    void renderWarehousePage();
+    void renderSimulationPage();
+    void renderEmptyState(const char* title, const char* hint);
+    void navItem(const char* label, Page page);
+
+    void renderAddressInput(const char* label, AddressInput& input);
+    void attemptLogin();
+    void logoutClient();
+    void refreshOrdersCache(bool force = false);
 
     int width_;
     int height_;
@@ -68,10 +98,18 @@ private:
     GLFWwindow* window_ = nullptr;
     bool initialized_ = false;
 
+    ImFont* body_font_ = nullptr;
+    ImFont* heading_font_ = nullptr;
+    ImFont* title_font_ = nullptr;
+    ImFont* small_font_ = nullptr;
+    ImFont* mono_font_ = nullptr;
+
     int client_id_input_ = 1;
     int active_client_id_ = 0;
+    std::string active_client_name_;
+    std::string active_client_phone_;
     bool registration_mode_ = false;
-    int page_ = 0;
+    Page page_ = Page::Orders;
     std::string active_client_info_;
 
     char reg_name_[128]{};
@@ -82,16 +120,16 @@ private:
     std::string client_status_message_;
     bool client_status_is_error_ = false;
 
-    double order_weight_kg_ = 1.0;
+    double order_weight_kg_ = 0.0;
     char tracking_input_[128]{};
     std::vector<int> selected_item_ids_;
     std::string warehouse_message_;
+    bool warehouse_message_is_error_ = false;
     int cancel_order_id_input_ = 1;
     std::string order_status_message_;
     bool order_status_is_error_ = false;
 
-    std::vector<std::string> cached_order_rows_;
-    std::vector<int> cached_order_ids_;
+    std::vector<Order> cached_orders_;
     int cached_orders_client_id_ = 0;
     std::chrono::steady_clock::time_point last_orders_refresh_{};
 
