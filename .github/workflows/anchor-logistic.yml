@@ -30,8 +30,9 @@ jobs:
           brew update
           brew install cmake gcovr llvm catch2 glfw sqlite openssl
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          echo "CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
-          echo "CXX=$(brew --prefix llvm)/bin/clang++" >> "$GITHUB_ENV"
+          echo "CC=$(xcrun --find clang)" >> "$GITHUB_ENV"
+          echo "CXX=$(xcrun --find clang++)" >> "$GITHUB_ENV"
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
 
       - name: Configure Anchor Logistic
         run: |
@@ -41,8 +42,8 @@ jobs:
             -DBUILD_TESTING=ON \
             -DENABLE_COVERAGE=ON
 
-      - name: Build Anchor Logistic tests
-        run: cmake --build build --target anchor_tests --parallel 2
+      - name: Build Anchor Logistic application and tests
+        run: cmake --build build --target anchor_logistic anchor_tests --parallel 2
 
       - name: Test Anchor Logistic
         run: ctest --test-dir build --output-on-failure --no-tests=error
@@ -52,7 +53,7 @@ jobs:
           gcovr \
             --root . \
             --object-directory build \
-            --gcov-executable "$(brew --prefix llvm)/bin/llvm-cov gcov" \
+            --gcov-executable 'xcrun llvm-cov gcov' \
             --filter 'src/.*' \
             --exclude 'test/.*' \
             --exclude 'third_party/.*' \
@@ -67,42 +68,137 @@ jobs:
               --checks='-*,clang-analyzer-*' \
               --warnings-as-errors='clang-analyzer-*'
 
-  build:
-    name: Build Anchor Logistic release
-    needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: macos-latest
+  test-platforms:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ catch2 libglfw3-dev libgl1-mesa-dev libsqlite3-dev libssl-dev
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        run: |
+          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install catch2:x64-windows-static-md glfw3:x64-windows-static-md sqlite3:x64-windows-static-md openssl:x64-windows-static-md
+
+      - name: Configure Linux
+        if: runner.os == 'Linux'
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DENABLE_COVERAGE=OFF
+
+      - name: Configure Windows
+        if: runner.os == 'Windows'
+        run: |
+          cmake -S . -B build -A x64 \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md \
+            -DCMAKE_CXX_FLAGS=/utf-8 \
+            -DBUILD_TESTING=ON \
+            -DENABLE_COVERAGE=OFF
+
+      - name: Build application and tests
+        run: cmake --build build --config Debug --target anchor_logistic anchor_tests --parallel 2
+
+      - name: Run tests
+        run: ctest --test-dir build -C Debug --output-on-failure --no-tests=error
+
+  build:
+    name: Build release (${{ matrix.platform }})
+    needs: [test, test-platforms]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macos
+          - os: ubuntu-24.04
+            platform: linux
+          - os: windows-latest
+            platform: windows
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
         run: |
           brew update
           brew install cmake glfw sqlite openssl
 
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ libglfw3-dev libgl1-mesa-dev libsqlite3-dev libssl-dev
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        run: |
+          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install glfw3:x64-windows-static-md sqlite3:x64-windows-static-md openssl:x64-windows-static-md
+
       - name: Configure Anchor Logistic release
+        if: runner.os != 'Windows'
         run: |
           cmake -S . -B release-build \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=OFF \
             -DENABLE_COVERAGE=OFF
 
+      - name: Configure Windows release
+        if: runner.os == 'Windows'
+        run: |
+          cmake -S . -B release-build -A x64 \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md \
+            -DCMAKE_CXX_FLAGS=/utf-8 \
+            -DBUILD_TESTING=OFF \
+            -DENABLE_COVERAGE=OFF
+
       - name: Build Anchor Logistic application
-        run: cmake --build release-build --target anchor_logistic --parallel 2
+        run: cmake --build release-build --config Release --target anchor_logistic --parallel 2
 
       - name: Prepare release archive
+        if: runner.os != 'Windows'
         run: |
           mkdir -p release
           cp release-build/anchor_logistic release/anchor_logistic
-          tar -czf anchor-logistic-macos.tar.gz -C release .
+          tar -czf anchor-logistic-${{ matrix.platform }}.tar.gz -C release .
+
+      - name: Prepare Windows release archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release
+          Copy-Item release-build/Release/anchor_logistic.exe release/
+          Compress-Archive -Path release/* -DestinationPath anchor-logistic-windows.zip
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
-          name: anchor-logistic-macos
-          path: anchor-logistic-macos.tar.gz
+          name: anchor-logistic-${{ matrix.platform }}
+          path: |
+            anchor-logistic-${{ matrix.platform }}.tar.gz
+            anchor-logistic-${{ matrix.platform }}.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -119,7 +215,8 @@ jobs:
       - name: Download release artifact
         uses: actions/download-artifact@v4
         with:
-          name: anchor-logistic-macos
+          pattern: anchor-logistic-*
+          merge-multiple: true
           path: release
 
       - name: Publish GitHub Release
@@ -130,4 +227,6 @@ jobs:
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          files: release/anchor-logistic-macos.tar.gz
+          files: |
+            release/anchor-logistic-*.tar.gz
+            release/anchor-logistic-*.zip
