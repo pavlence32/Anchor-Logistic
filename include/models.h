@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 #include <ctime>
 #include "events.h"    
 
@@ -11,10 +12,17 @@ struct Coordinates
     Coordinates(double longitude, double latitude);
 };
 
+struct RouteCheckpoint {
+    std::string name;
+    double fraction = 0.0;
+};
+
 struct RouteResult
 {
     double distance_m;
     double duration_s;
+    std::vector<RouteCheckpoint> checkpoints;
+    std::vector<Coordinates> geometry;
     RouteResult();
     RouteResult(double distance_m, double duration_s);
 };

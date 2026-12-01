@@ -73,6 +73,38 @@ TEST_CASE("Database открывает соединение и создаёт п
     CHECK(db.GetAllOrders().empty());
 }
 
+TEST_CASE("Контрольные точки маршрута сохраняются вместе с заказом", "[database][journal]") {
+    const auto path = makeTempDbPath();
+    int id;
+    {
+        Database db(path.string());
+        const int client = db.AddClient(makeClient());
+        RouteResult route(100000, 3600);
+        route.checkpoints = {{"Brest", 0.25}, {"Warsaw", 0.75}};
+        route.geometry = {{27.5615, 53.9045}, {23.6878, 52.0976}, {21.0122, 52.2297}};
+        id = db.AddOrder(Order(0, client, 0, 5, Transport::Car, OrderStatus::Assigned,
+            std::time(nullptr), route));
+        REQUIRE(id > 0);
+    }
+    {
+        Database db(path.string());
+        REQUIRE(db.GetOrder(id).has_value());
+        const auto checkpoints = db.GetOrder(id)->Get_route().checkpoints;
+        REQUIRE(checkpoints.size() == 2);
+        CHECK(checkpoints[0].name == "Brest");
+        CHECK(checkpoints[1].fraction == 0.75);
+        REQUIRE(db.GetRoute(id).has_value());
+        CHECK(db.GetRoute(id)->checkpoints.size() == 2);
+        const auto geometry = db.GetOrder(id)->Get_route().geometry;
+        REQUIRE(geometry.size() == 3);
+        CHECK(geometry[0].longitude == 27.5615);
+        CHECK(geometry[2].latitude == 52.2297);
+        CHECK(db.GetRoute(id)->geometry.size() == 3);
+        CHECK(db.DeleteOrder(id));
+    }
+    removeDbFiles(path);
+}
+
 TEST_CASE("Адрес получателя сохраняется после перезапуска", "[database][addresses]") {
     const auto path = makeTempDbPath();
     int order_id = 0;
@@ -547,7 +579,7 @@ TEST_CASE("Параллельное добавление клиентов пот
     std::vector<int> ids(threadCount * clientsPerThread, 0);
 
     for (int thread = 0; thread < threadCount; ++thread) {
-        threads.emplace_back([&db, &ids, thread] {
+        threads.emplace_back([&db, &ids, thread, clientsPerThread] {
             for (int index = 0; index < clientsPerThread; ++index) {
                 ids[thread * clientsPerThread + index] = db.AddClient(
                     makeClient("Клиент " + std::to_string(thread) + "-" +

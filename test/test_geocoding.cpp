@@ -105,3 +105,32 @@ TEST_CASE("Ответ Photon содержит адрес и координаты
     CHECK_FALSE(AddressSuggestions::parseResponse(R"({"features":null})").error.empty());
     CHECK(AddressSuggestions::parseResponse(R"({"features":[]})").addresses.empty());
 }
+
+TEST_CASE("Города контрольных точек следуют геометрии автомобильного маршрута", "[routing][journal]") {
+    RouteResult route;
+    REQUIRE(RoutingService::parseResponse(R"({"code":"Ok","routes":[{
+        "distance":1000000,"duration":36000,
+        "geometry":{"type":"LineString","coordinates":[
+            [27.5615,53.9045],[23.6878,52.0976],[21.0122,52.2297],[13.4050,52.5200]
+        ]}
+    }]})", route));
+    REQUIRE(route.checkpoints.size() == 2);
+    REQUIRE(route.geometry.size() == 4);
+    CHECK(route.geometry.front().longitude == 27.5615);
+    CHECK(route.geometry.back().longitude == 13.4050);
+    CHECK(route.checkpoints[0].name == "Brest");
+    CHECK(route.checkpoints[1].name == "Warsaw");
+    CHECK(route.checkpoints[0].fraction > 0);
+    CHECK(route.checkpoints[0].fraction < route.checkpoints[1].fraction);
+    CHECK(route.checkpoints[1].fraction < 1);
+}
+
+TEST_CASE("Для маршрутов без известных городов используются нейтральные точки", "[routing][journal]") {
+    RouteResult route;
+    REQUIRE(RoutingService::parseResponse(R"({"code":"Ok","routes":[{
+        "distance":1000,"duration":120,"geometry":{"coordinates":[null,[1],["bad",2],[200,100],[0,0],[0,0]]}
+    }]})", route));
+    REQUIRE(route.checkpoints.size() == 3);
+    CHECK(route.checkpoints[0].fraction == 0.25);
+    CHECK(route.checkpoints[2].fraction == 0.75);
+}

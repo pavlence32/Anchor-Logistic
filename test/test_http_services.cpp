@@ -40,7 +40,8 @@ TEST_CASE("Геокодер отправляет адрес и обрабаты�
     std::atomic<int> mode{0};
     local.server.Get("/search", [&](const httplib::Request& request, httplib::Response& response) {
         if (request.get_param_value("q") != "Минск, Ленина 1" ||
-            request.get_param_value("countrycodes") != "by" ||
+            request.has_param("countrycodes") ||
+            request.get_param_value("accept-language") != "en" ||
             request.get_param_value("format") != "json" ||
             request.get_header_value("User-Agent") != "Anchor-tests") {
             response.status = 400;
@@ -77,7 +78,8 @@ TEST_CASE("OSRM получает координаты в правильном п
     std::atomic<int> mode{0};
     local.server.Get("/route/.*", [&](const httplib::Request& request, httplib::Response& response) {
         if (request.path != "/route/v1/driving/27.500000,53.900000;30.900000,52.400000" ||
-            request.get_param_value("overview") != "false") {
+            request.get_param_value("overview") != "simplified" ||
+            request.get_param_value("geometries") != "geojson") {
             response.status = 400;
         } else if (mode == 1) {
             response.status = 429;
@@ -112,7 +114,10 @@ TEST_CASE("Photon возвращает подсказки и поднимает 
     std::atomic<int> mode{0};
     local.server.Get("/api/", [&](const httplib::Request& request, httplib::Response& response) {
         if (request.get_param_value("q") != "минск лен" ||
-            request.get_param_value("limit") != "7") {
+            request.get_param_value("limit") != "7" ||
+            request.get_param_value("lang") != "en" || request.has_param("bbox") ||
+            request.has_param("lat") || request.has_param("lon") ||
+            request.get_header_value("Accept-Language") != "en") {
             response.status = 400;
         } else if (mode == 1) {
             response.status = 500;

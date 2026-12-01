@@ -102,8 +102,9 @@ AddressSearchResult AddressSuggestions::search(const std::string& query, const s
     client.set_read_timeout(3, 0);
     const auto response = client.Get(
         "/api/?q=" + GeocodingService::urlEncode(query) +
-        "&limit=7&bbox=23.17,51.26,32.78,56.18&lat=53.9045&lon=27.5615",
-        {{"User-Agent", GeocodingService::default_user_agent}, {"Accept", "application/json"}});
+        "&limit=7&lang=en",
+        {{"User-Agent", GeocodingService::default_user_agent}, {"Accept", "application/json"},
+         {"Accept-Language", "en"}});
     if (!response || response->status != 200)
         return {{}, "Подсказки недоступны. Можно ввести адрес вручную."};
     auto result = parseResponse(response->body);

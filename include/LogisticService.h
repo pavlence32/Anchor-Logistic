@@ -62,6 +62,11 @@ private:
         const std::vector<int>* item_ids);
 };
 
+struct DeliveryJournalEntry {
+    std::time_t timestamp;
+    std::string message;
+};
+
 class SimulationEngine
 {
 public:
@@ -86,6 +91,8 @@ public:
     
     std::chrono::milliseconds deliveryDelay(const Order &order) const;
     double deliveryProgress(const Order &order) const;
+    std::vector<DeliveryJournalEntry> deliveryJournal(const Order& order,
+        std::time_t now = std::time(nullptr)) const;
 
     
     void resumeActiveOrders();

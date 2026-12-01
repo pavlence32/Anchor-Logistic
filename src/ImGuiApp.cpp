@@ -11,6 +11,10 @@
 #include <stdexcept>
 #include <utility>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #if defined(__APPLE__)
@@ -20,6 +24,7 @@
 #endif
 
 #include "LogisticService.h"
+#include "RouteMapView.h"
 #include "events.h"
 #include "interface.h"
 #include "models.h"
@@ -898,7 +903,7 @@ void ImGuiApp::renderHeader() {
             ImGui::TextUnformatted("ANCHOR LOGISTIC");
             popFont(heading_font_);
             ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
-            ImGui::TextUnformatted("карго-доставка по Минску");
+            ImGui::TextUnformatted("международная карго-доставка");
             ImGui::PopStyleColor();
             ImGui::EndGroup();
         }
@@ -998,7 +1003,7 @@ void ImGuiApp::renderSidebar() {
     navItem("Где посылка", Page::Orders);
     navItem("Отправить посылку", Page::Shipment);
     navItem("Мой склад", Page::Warehouse);
-    navItem("Симуляция", Page::Simulation);
+    navItem("Журнал", Page::Journal);
 
     if (simulation_ != nullptr) {
         const float footer_y = ImGui::GetWindowHeight() - 112.0f;
@@ -1007,7 +1012,7 @@ void ImGuiApp::renderSidebar() {
 
         ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kFaint));
         pushFont(small_font_);
-        ImGui::TextUnformatted("СИМУЛЯЦИЯ");
+        ImGui::TextUnformatted("ДОСТАВКА");
         popFont(small_font_);
         ImGui::PopStyleColor();
 
@@ -1051,8 +1056,8 @@ void ImGuiApp::renderContent() {
     case Page::Warehouse:
         renderWarehousePage();
         break;
-    case Page::Simulation:
-        renderSimulationPage();
+    case Page::Journal:
+        renderJournalPage();
         break;
     }
 
@@ -1294,6 +1299,16 @@ void ImGuiApp::renderOrderCard(const Order& order,
         ImGui::TextUnformatted("Отправка отменена");
         ImGui::PopStyleColor();
         break;
+    }
+
+    ImGui::Spacing();
+    if (ghostButton(map_order_id_ == order.Get_id() ? "Скрыть карту" : "Показать карту", ImVec2(170, 34)))
+        map_order_id_ = map_order_id_ == order.Get_id() ? 0 : order.Get_id();
+    if (map_order_id_ == order.Get_id()) {
+        if (!route_map_) route_map_ = std::make_unique<RouteMapView>();
+        const double progress = order.Get_status() == OrderStatus::Delivered ? 1.0 :
+            (order.Get_status() == OrderStatus::InTransit && simulation_ ? simulation_->deliveryProgress(order) : 0.0);
+        route_map_->draw(order.Get_route(), progress, order.Get_transport(), order.Get_status() == OrderStatus::Cancelled);
     }
 
     ImGui::EndChild();
@@ -1601,103 +1616,39 @@ void ImGuiApp::renderWarehousePage() {
     }
 }
 
-void ImGuiApp::renderSimulationPage() {
-    renderPageHeader("Симуляция доставки",
-                     "Фоновый движок обновляет статусы заказов и журнал событий.");
-
-    if (simulation_ == nullptr) {
-        renderEmptyState("Симуляция недоступна",
-                         "Движок не подключён к приложению.");
+void ImGuiApp::renderJournalPage() {
+    renderPageHeader("Журнал", "Контрольные точки и история доставки ваших посылок.");
+    if (!simulation_) {
+        renderEmptyState("Журнал недоступен", "Сервис доставки не подключён.");
         return;
     }
-
-    const bool is_running = simulation_->running();
-
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, colorOf(kSurfaceAlt));
-    ImGui::PushStyleColor(ImGuiCol_Border, colorOf(kBorderSoft));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 16.0f));
-    ImGui::BeginChild("##SimulationCard", ImVec2(0.0f, 0.0f),
-                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-
-    const ImVec2 dot_position = ImGui::GetCursorScreenPos();
-    ImGui::GetWindowDrawList()->AddCircleFilled(
-        ImVec2(dot_position.x + 5.0f, dot_position.y + 9.0f), 5.0f,
-        is_running ? kSuccess : kMuted);
-    ImGui::Dummy(ImVec2(16.0f, 18.0f));
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Text, colorOf(is_running ? kSuccess : kMuted));
-    pushFont(heading_font_);
-    ImGui::TextUnformatted(is_running ? "Симуляция запущена" : "Симуляция остановлена");
-    popFont(heading_font_);
-    ImGui::PopStyleColor();
-
+    refreshOrdersCache(false);
+    if (cached_orders_.empty()) {
+        renderEmptyState("Событий пока нет", "Отправьте посылку, чтобы увидеть её путь.");
+        return;
+    }
     ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
-    ImGui::TextWrapped("Пока симуляция запущена, курьеры двигают активные заказы "
-                       "по маршруту, а события записываются в журнал.");
+    ImGui::TextWrapped("Время прохождения точек расчётное. Города — ориентиры рядом с "
+        "автомобильным маршрутом, а не данные GPS.");
     ImGui::PopStyleColor();
-    ImGui::Spacing();
-
-    if (is_running) {
-        if (ghostButton("Остановить", ImVec2(150.0f, 38.0f), true)) {
-            simulation_->stop();
-            pushStatusLog("Симуляция остановлена.");
+    const auto now = std::time(nullptr);
+    for (auto order = cached_orders_.rbegin(); order != cached_orders_.rend(); ++order) {
+        ImGui::PushID(order->Get_id());
+        softSeparator();
+        pushFont(heading_font_);
+        ImGui::Text("Посылка #%d", order->Get_id());
+        popFont(heading_font_);
+        for (const auto& entry : simulation_->deliveryJournal(*order, now)) {
+            if (entry.timestamp != 0) {
+                ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kAccent));
+                ImGui::TextUnformatted(formatArrival(entry.timestamp).c_str());
+                ImGui::PopStyleColor();
+            }
+            ImGui::TextWrapped("%s", entry.message.c_str());
+            ImGui::Spacing();
         }
-    } else {
-        if (accentButton("Запустить симуляцию", ImVec2(200.0f, 38.0f))) {
-            simulation_->start();
-            pushStatusLog("Симуляция запущена.");
-        }
+        ImGui::PopID();
     }
-    ImGui::SameLine();
-    if (ghostButton("Возобновить активные заказы", ImVec2(260.0f, 38.0f))) {
-        simulation_->resumeActiveOrders();
-        pushStatusLog("Запрошено возобновление активных заказов.");
-    }
-
-    ImGui::EndChild();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(2);
-
-    ImGui::Spacing();
-    pushFont(heading_font_);
-    ImGui::TextUnformatted("Журнал событий");
-    popFont(heading_font_);
-    ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
-    ImGui::TextWrapped("Последние изменения статусов заказов.");
-    ImGui::PopStyleColor();
-
-    float log_height = ImGui::GetContentRegionAvail().y - 4.0f;
-    if (log_height < 140.0f) log_height = 140.0f;
-
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, colorOf(IM_COL32(9, 16, 29, 255)));
-    ImGui::PushStyleColor(ImGuiCol_Border, colorOf(kBorderSoft));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 12.0f));
-    ImGui::BeginChild("##EventsLog", ImVec2(0.0f, log_height), true);
-
-    std::lock_guard<std::mutex> lock(events_mutex_);
-    if (recent_events_.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kFaint));
-        ImGui::TextUnformatted("Событий пока нет.");
-        ImGui::PopStyleColor();
-    }
-    pushFont(mono_font_);
-    for (const auto& line : recent_events_) {
-        ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kAccent));
-        ImGui::TextUnformatted(">");
-        ImGui::PopStyleColor();
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
-        ImGui::TextWrapped("%s", line.c_str());
-        ImGui::PopStyleColor();
-    }
-    popFont(mono_font_);
-    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f) {
-        ImGui::SetScrollHereY(1.0f);
-    }
-
-    ImGui::EndChild();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(2);
 }
 
 void ImGuiApp::renderFrame() {
@@ -1741,6 +1692,7 @@ void ImGuiApp::shutdown() {
         return;
     }
 
+    if (route_map_) route_map_->clear();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
