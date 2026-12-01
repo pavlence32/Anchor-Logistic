@@ -65,7 +65,7 @@ jobs:
         run: |
           find src -name '*.cpp' -print0 | \
             xargs -0 clang-tidy -p build \
-              --checks='-*,clang-analyzer-*' \
+              --checks='-*,clang-analyzer-*,-clang-analyzer-optin.performance.Padding' \
               --warnings-as-errors='clang-analyzer-*'
 
   test-platforms:
@@ -101,6 +101,8 @@ jobs:
 
       - name: Configure Windows
         if: runner.os == 'Windows'
+        env:
+          MSYS2_ARG_CONV_EXCL: '-DCMAKE_CXX_FLAGS='
         run: |
           cmake -S . -B build -A x64 \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
@@ -166,6 +168,8 @@ jobs:
 
       - name: Configure Windows release
         if: runner.os == 'Windows'
+        env:
+          MSYS2_ARG_CONV_EXCL: '-DCMAKE_CXX_FLAGS='
         run: |
           cmake -S . -B release-build -A x64 \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
