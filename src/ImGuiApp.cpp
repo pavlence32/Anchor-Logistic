@@ -505,7 +505,7 @@ void ImGuiApp::logoutClient() {
     refreshOrdersCache(true);
 }
 
-void ImGuiApp::renderAddressInput(const char* label, AddressInput& input) {
+void ImGuiApp::renderAddressInput(const char* label, AddressInput& input, bool embedded_results) {
     ImGui::PushID(label);
     fieldLabel(label);
     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -569,7 +569,7 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input) {
     bool desired_popup = input.open && !input.selected && characters >= 3;
     const std::string popup_name = std::string("##AddressResults_") + label;
 
-    if (desired_popup) {
+    if (desired_popup && !embedded_results) {
         if (!input.popup_requested) {
             ImGui::OpenPopup(popup_name.c_str());
             input.popup_requested = true;
@@ -581,15 +581,14 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input) {
         }
     }
 
-    if (input.open && !input.selected && characters < 3) {
-        ImGui::TextColored(colorOf(kFaint),
-                           "Введите минимум 3 символа: город, улица, дом");
-    }
+    // Постоянная строка подсказки не меняет высоту формы при открытии списка.
+    ImGui::TextColored(colorOf(kFaint), "Город, улица, дом — минимум 3 символа");
 
-    if (input.popup_requested) {
+    if ((embedded_results && desired_popup) || (!embedded_results && input.popup_requested)) {
         const ImGuiStyle& style = ImGui::GetStyle();
         const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        const float popup_width = std::max(field_max.x - field_min.x, 120.0f);
+        const float popup_width = std::min(std::max(field_max.x - field_min.x, 120.0f),
+                                           viewport->WorkSize.x - 16.0f);
         const float inner_width = std::max(popup_width - 16.0f - style.ScrollbarSize, 40.0f);
         float content_height = 16.0f;
         if (!input.error.empty()) {
@@ -606,25 +605,39 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input) {
             content_height += ImGui::CalcTextSize(suggestion.label.c_str(), nullptr,
                                                   false, inner_width).y +
                               style.ItemSpacing.y;
-        const float popup_height = std::min(content_height, 240.0f);
-        float popup_y = field_max.y + 4.0f;
-        if (popup_y + popup_height > viewport->WorkPos.y + viewport->WorkSize.y)
-            popup_y = std::max(viewport->WorkPos.y, field_min.y - popup_height - 4.0f);
-        ImGui::SetNextWindowPos(ImVec2(field_min.x, popup_y), ImGuiCond_Always);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(popup_width, 0.0f),
-                                            ImVec2(popup_width, 240.0f));
+        const float below = std::max(0.0f, viewport->WorkPos.y + viewport->WorkSize.y - field_max.y - 12.0f);
+        const float above = std::max(0.0f, field_min.y - viewport->WorkPos.y - 12.0f);
+        const bool open_above = below < std::min(content_height, 240.0f) && above > below;
+        const float popup_height = std::max(1.0f,
+            std::min({content_height, 240.0f, open_above ? above : below}));
+        const float popup_y = open_above ? field_min.y - popup_height - 4.0f : field_max.y + 4.0f;
+        const float popup_x = std::clamp(field_min.x, viewport->WorkPos.x + 8.0f,
+            viewport->WorkPos.x + viewport->WorkSize.x - popup_width - 8.0f);
+        if (!embedded_results) {
+            ImGui::SetNextWindowPos(ImVec2(popup_x, popup_y), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(popup_width, popup_height), ImGuiCond_Always);
+        }
 
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, colorOf(IM_COL32(11, 19, 34, 255)));
+        ImGui::PushStyleColor(embedded_results ? ImGuiCol_ChildBg : ImGuiCol_PopupBg,
+                             colorOf(IM_COL32(11, 19, 34, 255)));
         ImGui::PushStyleColor(ImGuiCol_Border, colorOf(kBorder));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 8.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12.0f);
+        ImGui::PushStyleVar(embedded_results ? ImGuiStyleVar_ChildRounding : ImGuiStyleVar_PopupRounding,
+                            12.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
 
-        if (ImGui::BeginPopup(popup_name.c_str(),
-                              ImGuiWindowFlags_NoFocusOnAppearing |
-                                  ImGuiWindowFlags_NoNav)) {
+        // В регистрации список является частью формы, а не отдельным окном:
+        // он не перекрывает поля и обрезается только своей областью прокрутки.
+        const float embedded_height = std::min(content_height,
+            std::min(180.0f, std::max(40.0f, viewport->WorkSize.y * 0.25f)));
+        const bool results_visible = embedded_results
+            ? ImGui::BeginChild(popup_name.c_str(), ImVec2(0.0f, embedded_height),
+                                ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding)
+            : ImGui::BeginPopup(popup_name.c_str(),
+                                ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+        if (results_visible) {
             if (!desired_popup) {
-                ImGui::CloseCurrentPopup();
+                if (!embedded_results) ImGui::CloseCurrentPopup();
             } else {
                 if (!input.error.empty()) {
                     ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kDanger));
@@ -658,17 +671,18 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input) {
                     ImGui::EndDisabled();
                     ImGui::PopID();
                     if (chosen) {
-                        std::snprintf(input.text, sizeof(input.text), "%s",
-                                      suggestion.label.c_str());
-                        input.query = suggestion.label;
-                        input.selected = suggestion;
+                        input.pending_selection = suggestion;
                         input.open = false;
+                        desired_popup = false;
+                        if (!embedded_results) ImGui::CloseCurrentPopup();
                         break;
                     }
                 }
             }
-            ImGui::EndPopup();
+            if (!embedded_results) ImGui::EndPopup();
         }
+        // BeginChild требует EndChild даже при невидимом содержимом.
+        if (embedded_results) ImGui::EndChild();
         ImGui::PopStyleVar(3);
         ImGui::PopStyleColor(2);
         if (!desired_popup) input.popup_requested = false;
@@ -715,8 +729,9 @@ void ImGuiApp::renderAuthScreen() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(34.0f, 30.0f));
 
     ImGui::Begin("##AuthWindow", nullptr,
-                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                      ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoSavedSettings);
 
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -792,9 +807,37 @@ void ImGuiApp::renderRegistrationForm() {
 
     fieldLabel("Телефон");
     ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputText("##RegPhone", reg_phone_, sizeof(reg_phone_));
+    if (ImGui::InputText("##RegPhone", reg_phone_, sizeof(reg_phone_))) {
+        reg_existing_client_id_ = 0;
+        reg_phone_error_.clear();
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        try {
+            Client existing;
+            reg_existing_client_id_ = logistics_.findClientByPhone(reg_phone_, existing)
+                ? existing.Get_id() : 0;
+        } catch (const std::exception& e) {
+            reg_phone_error_ = e.what();
+        }
+    }
+    if (!reg_phone_error_.empty()) renderAlert(reg_phone_error_, true);
+    if (reg_existing_client_id_ > 0) {
+        renderAlert("Этот телефон уже зарегистрирован. Ваш ID: " +
+                    std::to_string(reg_existing_client_id_), false);
+        if (accentButton("Перейти ко входу", ImVec2(-FLT_MIN, 44.0f))) {
+            client_id_input_ = reg_existing_client_id_;
+            registration_mode_ = false;
+            client_status_message_ = "Аккаунт найден. Нажмите «Войти в кабинет».";
+            client_status_is_error_ = false;
+        }
+        if (ghostButton("Назад ко входу", ImVec2(-FLT_MIN, 40.0f))) {
+            registration_mode_ = false;
+            client_status_message_.clear();
+        }
+        return;
+    }
 
-    renderAddressInput("Адрес проживания", reg_address_);
+    renderAddressInput("Адрес проживания", reg_address_, true);
 
     ImGui::Dummy(ImVec2(0.0f, 2.0f));
     if (accentButton("Зарегистрироваться", ImVec2(-FLT_MIN, 44.0f))) {
@@ -1158,7 +1201,7 @@ void ImGuiApp::renderOrdersPage() {
         return;
     }
 
-    if (ImGui::BeginTable("ClientOrdersTable", 6,
+    if (ImGui::BeginTable("ClientOrdersTable", 5,
                           ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
                               ImGuiTableFlags_PadOuterX,
@@ -1169,7 +1212,6 @@ void ImGuiApp::renderOrdersPage() {
         ImGui::TableSetupColumn("Транспорт", ImGuiTableColumnFlags_WidthFixed, 120.0f);
         ImGui::TableSetupColumn("Дистанция", ImGuiTableColumnFlags_WidthFixed, 110.0f);
         ImGui::TableSetupColumn("Статус", ImGuiTableColumnFlags_WidthFixed, 165.0f);
-        ImGui::TableSetupColumn("Действие", ImGuiTableColumnFlags_WidthFixed, 110.0f);
         ImGui::TableHeadersRow();
 
         for (const Order& order : cached_orders_) {
@@ -1191,11 +1233,6 @@ void ImGuiApp::renderOrdersPage() {
             const StatusVisual visual = statusVisual(order.Get_status());
             badge(visual.label, visual.background, visual.foreground);
 
-            ImGui::TableSetColumnIndex(5);
-            const std::string label = "Выбрать##" + std::to_string(order.Get_id());
-            if (ImGui::SmallButton(label.c_str())) {
-                cancel_order_id_input_ = order.Get_id();
-            }
         }
 
         ImGui::EndTable();
@@ -1529,7 +1566,9 @@ void ImGuiApp::renderWarehousePage() {
     popFont(heading_font_);
     fieldLabel("Трек-номер");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 190.0f);
-    ImGui::InputText("##TrackingNumber", tracking_input_, sizeof(tracking_input_));
+    ImGui::InputTextWithHint("##TrackingNumber", "AL123456789BY",
+                             tracking_input_, sizeof(tracking_input_),
+                             ImGuiInputTextFlags_CharsUppercase);
     ImGui::SameLine();
     if (accentButton("Добавить товар", ImVec2(170.0f, 0.0f))) {
         try {
@@ -1543,6 +1582,7 @@ void ImGuiApp::renderWarehousePage() {
             warehouse_message_is_error_ = true;
         }
     }
+    ImGui::TextColored(colorOf(kMuted), "Учебный трек: AL + 9 цифр + BY");
 
     ImGui::EndChild();
     ImGui::PopStyleVar();

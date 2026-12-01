@@ -15,16 +15,16 @@ WarehouseItem arrived(int client_id, std::string track, int weight) {
 }
 
 TEST_CASE_METHOD(Fixture, "Трек получает вес 1–10 кг и ускорение только до склада", "[warehouse]") {
-    const auto item = service.registerWarehouseItem(client_id, " ab123-cd ");
+    const auto item = service.registerWarehouseItem(client_id, " al123456789by ");
     CHECK(item.id > 0);
-    CHECK(item.tracking_number == "AB123-CD");
+    CHECK(item.tracking_number == "AL123456789BY");
     CHECK(item.weight_kg >= 1);
     CHECK(item.weight_kg <= 10);
     CHECK(item.arrives_at - item.registered_at == 360);
     CHECK_FALSE(item.available(item.registered_at));
     CHECK(item.available(item.arrives_at));
     CHECK(repository.getWarehouseItems(client_id).size() == 1);
-    REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, "AB123-CD"), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, "AL123456789BY"), std::invalid_argument);
     REQUIRE_THROWS_AS(service.registerWarehouseItem(999, "X"), std::invalid_argument);
     for (const std::string& track : std::vector<std::string>{"", "  ", "трек", "AA!", std::string(65, 'A')}) {
         REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, track), std::invalid_argument);
@@ -47,11 +47,30 @@ TEST_CASE_METHOD(Fixture, "Посылка собирается из прибыв
     CHECK(service.createShipment(client_id, {a}) > 0);
 }
 
+TEST_CASE_METHOD(Fixture, "Новые треки соответствуют формату AL и девять цифр и BY", "[warehouse][tracking]") {
+    const std::string number = GENERATE(
+        "AL000000000BY", "al999999999by", "\t AL012345678BY \r\n");
+    const auto item = service.registerWarehouseItem(client_id, number);
+    CHECK(item.tracking_number.size() == 13);
+    CHECK(item.tracking_number.substr(0, 2) == "AL");
+    CHECK(item.tracking_number.substr(11) == "BY");
+    CHECK(repository.getWarehouseItems(client_id).size() == 1);
+}
+
+TEST_CASE_METHOD(Fixture, "Ошибочный формат трека не добавляет товар", "[warehouse][tracking]") {
+    const std::string number = GENERATE(
+        "", "AL12345678BY", "AL1234567890BY", "AB123456789BY", "AL123456789CN",
+        "AL12345A789BY", "AL12345678-BY", "AL123 456789BY", "АЛ123456789BY",
+        "AL１２３４５６７８９BY", "AL123456789BY!");
+    CHECK_THROWS_AS(service.registerWarehouseItem(client_id, number), std::invalid_argument);
+    CHECK(repository.getWarehouseItems(client_id).empty());
+}
+
 TEST_CASE_METHOD(Fixture, "Нельзя отправить отсутствующие чужие и ещё не прибывшие товары", "[warehouse]") {
     addCourier("Иван", Transport::Car);
     const int own = repository.addWarehouseItem(arrived(client_id, "A", 3));
     const int foreign = repository.addWarehouseItem(arrived(client_id + 1, "B", 3));
-    const auto pending = service.registerWarehouseItem(client_id, "C");
+    const auto pending = service.registerWarehouseItem(client_id, "AL000000001BY");
     REQUIRE_THROWS_AS(service.createShipment(client_id, {}), std::invalid_argument);
     REQUIRE_THROWS_AS(service.createShipment(client_id, {own, own}), std::invalid_argument);
     REQUIRE_THROWS_AS(service.createShipment(client_id, {own, foreign}), std::invalid_argument);

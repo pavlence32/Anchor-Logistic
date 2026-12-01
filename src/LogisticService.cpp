@@ -31,6 +31,10 @@ bool LogisticService::findClient(int client_id, Client &client) const
     return repository_.findClient(client_id, client);
 }
 
+bool LogisticService::findClientByPhone(const std::string& phone, Client& client) const {
+    return repository_.findClientByPhone(normalizePhone(phone), client);
+}
+
 int LogisticService::registerClient(const std::string &name,
                                     const std::string &phone,
                                     const std::string &address, const Coordinates *known_coordinates)
@@ -81,16 +85,18 @@ WarehouseItem LogisticService::registerWarehouseItem(int client_id, const std::s
     std::lock_guard<std::mutex> lock(mutex_);
     Client client;
     if (!findClient(client_id, client)) throw std::invalid_argument("Клиент не найден");
-    std::string normalized;
-    for (unsigned char c : tracking_number) {
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
-        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
-              (c >= 'a' && c <= 'z') || c == '-'))
-            throw std::invalid_argument("Трек-номер: латинские буквы, цифры и дефис");
-        normalized += static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+    const auto first = tracking_number.find_first_not_of(" \t\r\n");
+    const auto last = tracking_number.find_last_not_of(" \t\r\n");
+    std::string normalized = first == std::string::npos ? std::string() :
+        tracking_number.substr(first, last - first + 1);
+    for (char& c : normalized) {
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
     }
-    if (normalized.empty() || normalized.size() > 64)
-        throw std::invalid_argument("Длина трек-номера должна быть от 1 до 64 символов");
+    if (normalized.size() != 13 || normalized.compare(0, 2, "AL") != 0 ||
+        normalized.compare(11, 2, "BY") != 0 ||
+        !std::all_of(normalized.begin() + 2, normalized.begin() + 11,
+            [](unsigned char c) { return c >= '0' && c <= '9'; }))
+        throw std::invalid_argument("Введите трек вида AL123456789BY: AL, ровно 9 цифр и BY");
     static thread_local std::mt19937 random(std::random_device{}());
     WarehouseItem item;
     item.client_id = client_id;

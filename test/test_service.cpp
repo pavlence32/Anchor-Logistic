@@ -115,6 +115,21 @@ TEST_CASE_METHOD(Fixture, "Повторная регистрация по тел
     CHECK(original.Get_address() == "Минск");
 }
 
+TEST_CASE_METHOD(Fixture, "Предварительная проверка телефона не меняет аккаунт и не запрашивает адрес",
+                 "[service][registration]") {
+    const std::string phone = GENERATE(
+        "+375291112233", "+375 (29) 111-22-33", "00375291112233");
+    Client client;
+    REQUIRE(service.findClientByPhone(phone, client));
+    CHECK(client.Get_id() == client_id);
+    CHECK(client.Get_name() == "Иван");
+    CHECK_FALSE(service.findClientByPhone("+375291112234", client));
+    CHECK_THROWS_AS(service.findClientByPhone("не телефон", client), std::invalid_argument);
+    CHECK_THROWS_AS(service.findClientByPhone("", client), std::invalid_argument);
+    CHECK(repository.clientCount() == 1);
+    CHECK(geocoder.calls == 0);
+}
+
 TEST_CASE_METHOD(Fixture, "Одинаковые имена с разными телефонами допускаются",
                  "[service][registration]") {
     const int id = service.registerClient("Иван", "+375291112234", "Минск");

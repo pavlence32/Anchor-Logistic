@@ -84,7 +84,7 @@ private:
     void renderEmptyState(const char* title, const char* hint);
     void navItem(const char* label, Page page);
 
-    void renderAddressInput(const char* label, AddressInput& input);
+    void renderAddressInput(const char* label, AddressInput& input, bool embedded_results = false);
     void attemptLogin();
     void logoutClient();
     void refreshOrdersCache(bool force = false);
@@ -116,6 +116,8 @@ private:
 
     char reg_name_[128]{};
     char reg_phone_[64]{};
+    int reg_existing_client_id_ = 0;
+    std::string reg_phone_error_;
     AddressInput reg_address_;
     AddressInput delivery_address_;
     bool use_account_address_ = true;

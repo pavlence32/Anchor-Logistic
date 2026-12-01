@@ -35,6 +35,7 @@ public:
 
     Transport selectTransport(double weight_kg) const;
     bool findClient(int client_id, Client &client) const;
+    bool findClientByPhone(const std::string& phone, Client& client) const;
     int registerClient(const std::string &name, const std::string &phone,
                        const std::string &address, const Coordinates *coordinates = nullptr);
     int createOrder(int client_id, double weight_kg,
