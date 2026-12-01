@@ -579,7 +579,7 @@ TEST_CASE("Параллельное добавление клиентов пот
     std::vector<int> ids(threadCount * clientsPerThread, 0);
 
     for (int thread = 0; thread < threadCount; ++thread) {
-        threads.emplace_back([&db, &ids, thread] {
+        threads.emplace_back([&db, &ids, thread, clientsPerThread] {
             for (int index = 0; index < clientsPerThread; ++index) {
                 ids[thread * clientsPerThread + index] = db.AddClient(
                     makeClient("Клиент " + std::to_string(thread) + "-" +

@@ -90,6 +90,25 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++ catch2 libglfw3-dev libgl1-mesa-dev libsqlite3-dev libssl-dev
 
+      - name: Prepare Windows dependency cache
+        if: runner.os == 'Windows'
+        id: vcpkg
+        shell: pwsh
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> $env:GITHUB_ENV
+          "VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite" >> $env:GITHUB_ENV
+          $revision = git -C $env:VCPKG_INSTALLATION_ROOT rev-parse HEAD
+          "revision=$revision" >> $env:GITHUB_OUTPUT
+
+      - name: Restore Windows dependencies
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: windows-vcpkg-static-md-v1-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.vcpkg.outputs.revision }}
+
       - name: Install Windows dependencies
         if: runner.os == 'Windows'
         run: |
@@ -150,10 +169,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++ libglfw3-dev libgl1-mesa-dev libsqlite3-dev libssl-dev
 
+      - name: Prepare Windows dependency cache
+        if: runner.os == 'Windows'
+        id: vcpkg
+        shell: pwsh
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> $env:GITHUB_ENV
+          "VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite" >> $env:GITHUB_ENV
+          $revision = git -C $env:VCPKG_INSTALLATION_ROOT rev-parse HEAD
+          "revision=$revision" >> $env:GITHUB_OUTPUT
+
+      - name: Restore Windows dependencies
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: windows-vcpkg-static-md-v1-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.vcpkg.outputs.revision }}
+
       - name: Install Windows dependencies
         if: runner.os == 'Windows'
         run: |
-          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install glfw3:x64-windows-static-md sqlite3:x64-windows-static-md openssl:x64-windows-static-md
+          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install catch2:x64-windows-static-md glfw3:x64-windows-static-md sqlite3:x64-windows-static-md openssl:x64-windows-static-md
 
       - name: Configure Anchor Logistic release
         if: runner.os != 'Windows'
