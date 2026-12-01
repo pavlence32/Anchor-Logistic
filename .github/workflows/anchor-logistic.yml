@@ -74,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04]
 
     defaults:
       run:
@@ -90,42 +90,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++ catch2 libglfw3-dev libgl1-mesa-dev libsqlite3-dev libssl-dev
 
-      - name: Prepare Windows dependency cache
-        if: runner.os == 'Windows'
-        id: vcpkg
-        shell: pwsh
-        run: |
-          $cache = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
-          New-Item -ItemType Directory -Force $cache | Out-Null
-          "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> $env:GITHUB_ENV
-          "VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite" >> $env:GITHUB_ENV
-          $revision = git -C $env:VCPKG_INSTALLATION_ROOT rev-parse HEAD
-          "revision=$revision" >> $env:GITHUB_OUTPUT
-
-      - name: Restore Windows dependencies
-        if: runner.os == 'Windows'
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/vcpkg-binary-cache
-          key: windows-vcpkg-static-md-v1-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.vcpkg.outputs.revision }}
-
-      - name: Install Windows dependencies
-        if: runner.os == 'Windows'
-        run: |
-          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install catch2:x64-windows-static-md glfw3:x64-windows-static-md sqlite3:x64-windows-static-md openssl:x64-windows-static-md
-
       - name: Configure Linux
         if: runner.os == 'Linux'
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DENABLE_COVERAGE=OFF
-
-      - name: Configure Windows
-        if: runner.os == 'Windows'
-        run: |
-          cmake -S . -B build -A x64 \
-            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
-            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md \
-            -DBUILD_TESTING=ON \
-            -DENABLE_COVERAGE=OFF
 
       - name: Build application and tests
         run: cmake --build build --config Debug --target anchor_logistic anchor_tests --parallel 2
@@ -146,8 +113,6 @@ jobs:
             platform: macos
           - os: ubuntu-24.04
             platform: linux
-          - os: windows-latest
-            platform: windows
 
     defaults:
       run:
@@ -169,44 +134,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++ libglfw3-dev libgl1-mesa-dev libsqlite3-dev libssl-dev
 
-      - name: Prepare Windows dependency cache
-        if: runner.os == 'Windows'
-        id: vcpkg
-        shell: pwsh
-        run: |
-          $cache = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
-          New-Item -ItemType Directory -Force $cache | Out-Null
-          "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> $env:GITHUB_ENV
-          "VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite" >> $env:GITHUB_ENV
-          $revision = git -C $env:VCPKG_INSTALLATION_ROOT rev-parse HEAD
-          "revision=$revision" >> $env:GITHUB_OUTPUT
-
-      - name: Restore Windows dependencies
-        if: runner.os == 'Windows'
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/vcpkg-binary-cache
-          key: windows-vcpkg-static-md-v1-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.vcpkg.outputs.revision }}
-
-      - name: Install Windows dependencies
-        if: runner.os == 'Windows'
-        run: |
-          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install catch2:x64-windows-static-md glfw3:x64-windows-static-md sqlite3:x64-windows-static-md openssl:x64-windows-static-md
-
       - name: Configure Anchor Logistic release
-        if: runner.os != 'Windows'
         run: |
           cmake -S . -B release-build \
             -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=OFF \
-            -DENABLE_COVERAGE=OFF
-
-      - name: Configure Windows release
-        if: runner.os == 'Windows'
-        run: |
-          cmake -S . -B release-build -A x64 \
-            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
-            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md \
             -DBUILD_TESTING=OFF \
             -DENABLE_COVERAGE=OFF
 
@@ -214,27 +145,16 @@ jobs:
         run: cmake --build release-build --config Release --target anchor_logistic --parallel 2
 
       - name: Prepare release archive
-        if: runner.os != 'Windows'
         run: |
           mkdir -p release
           cp release-build/anchor_logistic release/anchor_logistic
           tar -czf anchor-logistic-${{ matrix.platform }}.tar.gz -C release .
 
-      - name: Prepare Windows release archive
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force release
-          Copy-Item release-build/Release/anchor_logistic.exe release/
-          Compress-Archive -Path release/* -DestinationPath anchor-logistic-windows.zip
-
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
           name: anchor-logistic-${{ matrix.platform }}
-          path: |
-            anchor-logistic-${{ matrix.platform }}.tar.gz
-            anchor-logistic-${{ matrix.platform }}.zip
+          path: anchor-logistic-${{ matrix.platform }}.tar.gz
           if-no-files-found: error
           retention-days: 7
 
@@ -263,6 +183,4 @@ jobs:
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          files: |
-            release/anchor-logistic-*.tar.gz
-            release/anchor-logistic-*.zip
+          files: release/anchor-logistic-*.tar.gz
