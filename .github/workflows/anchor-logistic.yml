@@ -1,0 +1,133 @@
+name: Anchor Logistic CI/CD
+
+on:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'test/**'
+      - 'third_party/**'
+      - 'CMakeLists.txt'
+      - 'gcovr.cfg'
+      - '.github/workflows/anchor-logistic.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build, test, coverage and lint
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          brew update
+          brew install cmake gcovr llvm catch2 glfw sqlite openssl
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          echo "CXX=$(brew --prefix llvm)/bin/clang++" >> "$GITHUB_ENV"
+
+      - name: Configure Anchor Logistic
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DBUILD_TESTING=ON \
+            -DENABLE_COVERAGE=ON
+
+      - name: Build Anchor Logistic tests
+        run: cmake --build build --target anchor_tests --parallel 2
+
+      - name: Test Anchor Logistic
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
+      - name: Check line coverage (at least 91 percent)
+        run: |
+          gcovr \
+            --root . \
+            --object-directory build \
+            --gcov-executable "$(brew --prefix llvm)/bin/llvm-cov gcov" \
+            --filter 'src/.*' \
+            --exclude 'test/.*' \
+            --exclude 'third_party/.*' \
+            --exclude 'build/.*' \
+            --print-summary \
+            --fail-under-line 91
+
+      - name: Lint Anchor Logistic
+        run: |
+          find src -name '*.cpp' -print0 | \
+            xargs -0 clang-tidy -p build \
+              --checks='-*,clang-analyzer-*' \
+              --warnings-as-errors='clang-analyzer-*'
+
+  build:
+    name: Build Anchor Logistic release
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          brew update
+          brew install cmake glfw sqlite openssl
+
+      - name: Configure Anchor Logistic release
+        run: |
+          cmake -S . -B release-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DENABLE_COVERAGE=OFF
+
+      - name: Build Anchor Logistic application
+        run: cmake --build release-build --target anchor_logistic --parallel 2
+
+      - name: Prepare release archive
+        run: |
+          mkdir -p release
+          cp release-build/anchor_logistic release/anchor_logistic
+          tar -czf anchor-logistic-macos.tar.gz -C release .
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: anchor-logistic-macos
+          path: anchor-logistic-macos.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: anchor-logistic-macos
+          path: release
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: anchor-logistic-${{ github.run_number }}
+          name: Anchor Logistic ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release/anchor-logistic-macos.tar.gz
