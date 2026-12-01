@@ -12,6 +12,7 @@ on:
       - 'CMakeLists.txt'
       - 'gcovr.cfg'
       - '.github/workflows/anchor-logistic.yml'
+      - '.gitignore'
 
 permissions:
   contents: read
