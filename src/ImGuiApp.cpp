@@ -1,6 +1,7 @@
 #include "ImGuiApp.h"
 
 #include <cfloat>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 #if defined(_WIN32)
@@ -182,6 +184,60 @@ std::string formatArrival(std::time_t timestamp) {
     return buffer;
 }
 
+std::string ship24Key(const std::string& milestone) {
+    std::string key;
+    key.reserve(milestone.size());
+    for (unsigned char ch : milestone) {
+        if (ch == '-' || ch == ' ') {
+            key.push_back('_');
+        } else {
+            key.push_back(static_cast<char>(std::tolower(ch)));
+        }
+    }
+    return key;
+}
+
+struct Ship24StatusVisual {
+    std::string label;
+    ImU32 foreground;
+    ImU32 background;
+};
+
+Ship24StatusVisual ship24StatusVisual(const std::string& milestone) {
+    const std::string key = ship24Key(milestone);
+    if (key.empty()) {
+        return {"Нет данных", kMuted, IM_COL32(140, 160, 191, 32)};
+    }
+    if (key == "delivered") {
+        return {"Доставлено перевозчиком", kSuccess, kSuccessSoft};
+    }
+    if (key == "out_for_delivery" || key == "available_for_pickup") {
+        return {"Курьер/выдача", kAccent, kAccentSoft};
+    }
+    if (key == "in_transit") {
+        return {"В пути", kWarning, kWarningSoft};
+    }
+    if (key == "info_received" || key == "pending" ||
+        key == "data_order_created") {
+        return {"Ожидает данных", kMuted, IM_COL32(140, 160, 191, 32)};
+    }
+    if (key == "exception" || key == "failed_attempt" || key == "expired" ||
+        key == "returned" || key == "not_found") {
+        return {"Проблема", kDanger, kDangerSoft};
+    }
+    return {"Ship24: " + milestone, kAccent, kAccentSoft};
+}
+
+std::string ship24EventTime(const Ship24Event& event) {
+    if (event.occurred_at != 0) {
+        return formatArrival(event.occurred_at);
+    }
+    if (!event.occurrence_datetime.empty()) {
+        return event.occurrence_datetime;
+    }
+    return "время не указано";
+}
+
 std::string formatClientInfo(const Client& client) {
     const Coordinates coords = client.Get_coords();
     return "ID: " + std::to_string(client.Get_id()) +
@@ -206,17 +262,25 @@ void drawBackdrop(ImDrawList* draw, const ImVec2& position, const ImVec2& size) 
 
 }  // namespace
 
+ImGuiApp::Ship24Request::~Ship24Request() {
+    if (worker.joinable()) {
+        worker.join();
+    }
+}
+
 ImGuiApp::ImGuiApp(int width, int height, std::string title,
                    LogisticService& logistics, IRepository& repo,
                    SimulationEngine* simulation,
-                   ErrorDiagFn route_error_diag)
+                   ErrorDiagFn route_error_diag,
+                   Ship24Service* ship24)
     : width_(width),
       height_(height),
       title_(std::move(title)),
       logistics_(logistics),
       repo_(repo),
       simulation_(simulation),
-      route_error_diag_(std::move(route_error_diag)) {}
+      route_error_diag_(std::move(route_error_diag)),
+      ship24_(ship24) {}
 
 ImGuiApp::~ImGuiApp() {
     shutdown();
@@ -456,7 +520,182 @@ void ImGuiApp::refreshOrdersCache(bool force) {
     last_orders_refresh_ = now;
 }
 
+std::string ImGuiApp::ship24RequestKey(int client_id,
+                                       const std::string& tracking_number) {
+    return std::to_string(client_id) + "|" + tracking_number;
+}
+
+void ImGuiApp::refreshShip24Cache() {
+    if (!ship24_ || active_client_id_ <= 0) {
+        cached_ship24_.clear();
+        cached_ship24_client_id_ = 0;
+        return;
+    }
+    if (!ship24_cache_dirty_ && cached_ship24_client_id_ == active_client_id_) {
+        return;
+    }
+    cached_ship24_ = ship24_->list(active_client_id_);
+    cached_ship24_client_id_ = active_client_id_;
+    ship24_cache_dirty_ = false;
+}
+
+bool ImGuiApp::ship24RequestActive(const std::string& tracking_number) const {
+    if (active_client_id_ <= 0) {
+        return false;
+    }
+    const std::string key =
+        ship24RequestKey(active_client_id_, tracking_number);
+    return ship24_requests_.find(key) != ship24_requests_.end();
+}
+
+void ImGuiApp::submitShip24Update(const std::string& tracking_number) {
+    if (!ship24_) {
+        ship24_message_ = "Ship24 не подключён к приложению.";
+        ship24_message_is_error_ = true;
+        return;
+    }
+    if (active_client_id_ <= 0) {
+        ship24_message_ = "Сначала войдите в аккаунт.";
+        ship24_message_is_error_ = true;
+        return;
+    }
+
+    std::string normalized;
+    try {
+        normalized = Ship24Service::normalizeTrackingNumber(tracking_number);
+    } catch (const std::invalid_argument& error) {
+        ship24_message_ = error.what();
+        ship24_message_is_error_ = true;
+        return;
+    }
+
+    const std::string key = ship24RequestKey(active_client_id_, normalized);
+    if (ship24_requests_.find(key) != ship24_requests_.end()) {
+        ship24_message_ = "Запрос по этому трек-номеру уже выполняется.";
+        ship24_message_is_error_ = false;
+        return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    const auto last = ship24_last_request_.find(key);
+    if (last != ship24_last_request_.end() &&
+        (now - last->second) < std::chrono::seconds(2)) {
+        ship24_message_ =
+            "Подождите пару секунд перед повторным запросом к Ship24.";
+        ship24_message_is_error_ = false;
+        return;
+    }
+
+    auto request = std::make_unique<Ship24Request>();
+    request->tracking_number = normalized;
+    request->client_id = active_client_id_;
+    request->generation = ship24_generation_;
+    request->started_at = now;
+    request->done = std::make_shared<std::atomic<bool>>(false);
+    request->result = std::make_shared<Ship24UpdateResult>();
+
+    Ship24Service* service = ship24_;
+    const int client_id = request->client_id;
+    auto result = request->result;
+    auto done = request->done;
+    try {
+        request->worker = std::thread(
+            [service, client_id, normalized, result, done]() {
+                try {
+                    *result = service->update(client_id, normalized);
+                } catch (const std::exception&) {
+                    result->ok = false;
+                    result->error.kind = Ship24ErrorKind::Storage;
+                    result->error.message =
+                        "Не удалось выполнить запрос к Ship24.";
+                }
+                done->store(true);
+            });
+    } catch (const std::system_error&) {
+        ship24_message_ =
+            "Не удалось запустить фоновый запрос к Ship24. Попробуйте ещё раз.";
+        ship24_message_is_error_ = true;
+        return;
+    }
+
+    ship24_last_request_[key] = now;
+    ship24_requests_[key] = std::move(request);
+    ship24_message_ = "Запрос к Ship24 отправлен. Ожидаем ответ...";
+    ship24_message_is_error_ = false;
+}
+
+void ImGuiApp::pollShip24Updates() {
+    std::vector<std::string> finished;
+    for (const auto& entry : ship24_requests_) {
+        if (entry.second && entry.second->done &&
+            entry.second->done->load()) {
+            finished.push_back(entry.first);
+        }
+    }
+
+    for (const std::string& key : finished) {
+        const auto it = ship24_requests_.find(key);
+        if (it == ship24_requests_.end() || !it->second) {
+            continue;
+        }
+
+        Ship24Request& request = *it->second;
+        if (request.worker.joinable()) {
+            request.worker.join();
+        }
+
+        const bool belongs_to_current_account =
+            request.client_id == active_client_id_ &&
+            request.generation == ship24_generation_;
+        const Ship24UpdateResult result =
+            request.result ? *request.result : Ship24UpdateResult{};
+
+        if (belongs_to_current_account) {
+            if (!result.ok) {
+                ship24_message_ = Ship24Service::userMessage(result.error);
+                ship24_message_is_error_ = true;
+            } else {
+                ship24_cache_dirty_ = true;
+                if (!result.warning.ok()) {
+                    ship24_message_ = Ship24Service::userMessage(result.warning);
+                    ship24_message_is_error_ = false;
+                } else if (result.has_results) {
+                    ship24_message_ = "Данные Ship24 обновлены.";
+                    ship24_message_is_error_ = false;
+                } else if (result.tracker_created) {
+                    ship24_message_ =
+                        "Трекер Ship24 создан. События появятся позже — "
+                        "нажмите «Обновить».";
+                    ship24_message_is_error_ = false;
+                } else {
+                    ship24_message_ =
+                        "Запрос выполнен, новых событий нет.";
+                    ship24_message_is_error_ = false;
+                }
+            }
+        }
+
+        ship24_requests_.erase(it);
+    }
+}
+
+void ImGuiApp::joinShip24Requests() {
+    for (auto& entry : ship24_requests_) {
+        if (entry.second && entry.second->worker.joinable()) {
+            entry.second->worker.join();
+        }
+    }
+    ship24_requests_.clear();
+}
+
 void ImGuiApp::attemptLogin() {
+    ++ship24_generation_;
+    ship24_message_.clear();
+    ship24_message_is_error_ = false;
+    ship24_cache_dirty_ = true;
+    cached_ship24_.clear();
+    cached_ship24_client_id_ = 0;
+
     Client client;
     if (logistics_.findClient(client_id_input_, client)) {
         active_client_id_ = client.Get_id();
@@ -480,6 +719,14 @@ void ImGuiApp::attemptLogin() {
 }
 
 void ImGuiApp::logoutClient() {
+    ++ship24_generation_;
+    ship24_message_.clear();
+    ship24_message_is_error_ = false;
+    ship24_tracking_input_[0] = '\0';
+    cached_ship24_.clear();
+    cached_ship24_client_id_ = 0;
+    ship24_cache_dirty_ = true;
+
     active_client_id_ = 0;
     active_client_name_.clear();
     active_client_phone_.clear();
@@ -1003,6 +1250,7 @@ void ImGuiApp::renderSidebar() {
     navItem("Где посылка", Page::Orders);
     navItem("Отправить посылку", Page::Shipment);
     navItem("Мой склад", Page::Warehouse);
+    navItem("Отслеживание", Page::Tracking);
     navItem("Журнал", Page::Journal);
 
     if (simulation_ != nullptr) {
@@ -1055,6 +1303,9 @@ void ImGuiApp::renderContent() {
         break;
     case Page::Warehouse:
         renderWarehousePage();
+        break;
+    case Page::Tracking:
+        renderTrackingPage();
         break;
     case Page::Journal:
         renderJournalPage();
@@ -1616,6 +1867,167 @@ void ImGuiApp::renderWarehousePage() {
     }
 }
 
+void ImGuiApp::renderTrackingPage() {
+    renderPageHeader(
+        "Отслеживание Ship24",
+        "Реальные события перевозчика. Это отдельные данные, а не учебная "
+        "симуляция доставки и не GPS-координаты.");
+
+    ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+    ImGui::TextWrapped(
+        "Статус «Доставлено» в Ship24 означает доставку перевозчиком по его "
+        "адресу. Он не равен прибытию посылки на склад Anchor Logistic.");
+    ImGui::PopStyleColor();
+    ImGui::Spacing();
+
+    if (!ship24_ || !ship24_->configured()) {
+        renderAlert(
+            "Ship24 не настроен: задайте переменную окружения "
+            "SHIP24_API_KEY и перезапустите приложение.",
+            true);
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, colorOf(kSurfaceAlt));
+    ImGui::PushStyleColor(ImGuiCol_Border, colorOf(kBorderSoft));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 16.0f));
+    ImGui::BeginChild("##Ship24Add", ImVec2(0.0f, 0.0f),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+
+    pushFont(heading_font_);
+    ImGui::TextUnformatted("Проверить трек-номер");
+    popFont(heading_font_);
+    fieldLabel("Трек-номер перевозчика");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 190.0f);
+    bool submitted = ImGui::InputText(
+        "##Ship24Tracking", ship24_tracking_input_,
+        sizeof(ship24_tracking_input_), ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!ship24_ || !ship24_->configured());
+    if (accentButton("Проверить", ImVec2(170.0f, 0.0f))) {
+        submitted = true;
+    }
+    ImGui::EndDisabled();
+    if (submitted) {
+        submitShip24Update(ship24_tracking_input_);
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kFaint));
+    ImGui::TextWrapped(
+        "Проверка выполняется вручную, без автоматического опроса. "
+        "Повторный запрос по одному номеру блокируется, пока идёт текущий.");
+    ImGui::PopStyleColor();
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+
+    renderAlert(ship24_message_, ship24_message_is_error_);
+
+    refreshShip24Cache();
+    if (cached_ship24_.empty()) {
+        renderEmptyState(
+            "Сохранённых трек-номеров нет",
+            "Введите трек-номер перевозчика и нажмите «Проверить». "
+            "История Ship24 хранится отдельно для каждого аккаунта.");
+        return;
+    }
+
+    for (const Ship24StoredTracking& record : cached_ship24_) {
+        renderShip24Card(record);
+    }
+}
+
+void ImGuiApp::renderShip24Card(const Ship24StoredTracking& record) {
+    const Ship24Tracking& tracking = record.tracking;
+    ImGui::PushID(tracking.tracking_number.c_str());
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, colorOf(kSurfaceAlt));
+    ImGui::PushStyleColor(ImGuiCol_Border, colorOf(kBorderSoft));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.0f);
+    ImGui::BeginChild("##Ship24Card", ImVec2(0.0f, 0.0f),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+
+    pushFont(heading_font_);
+    ImGui::TextUnformatted(tracking.tracking_number.c_str());
+    popFont(heading_font_);
+    ImGui::SameLine();
+    const Ship24StatusVisual visual =
+        ship24StatusVisual(tracking.status_milestone);
+    badge(visual.label.c_str(), visual.background, visual.foreground);
+
+    ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+    ImGui::Text("Перевозчик: %s | Обновлено: %s",
+                tracking.courier_code.empty()
+                    ? "не определён"
+                    : tracking.courier_code.c_str(),
+                tracking.updated_at != 0
+                    ? formatArrival(tracking.updated_at).c_str()
+                    : "ещё не обновлялось");
+    ImGui::PopStyleColor();
+
+    if (ship24RequestActive(tracking.tracking_number)) {
+        ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kWarning));
+        ImGui::TextUnformatted("Обновление... Запрос к Ship24 выполняется.");
+        ImGui::PopStyleColor();
+    } else if (ghostButton("Обновить", ImVec2(150.0f, 34.0f))) {
+        submitShip24Update(tracking.tracking_number);
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+    if (tracking.status_milestone.empty()) {
+        ImGui::TextUnformatted(
+            "Статус перевозчика пока не получен. Нажмите «Обновить» позже.");
+    } else {
+        ImGui::Text("Статус Ship24: %s", visual.label.c_str());
+        if (!tracking.status_code.empty()) {
+            ImGui::SameLine();
+            ImGui::Text("| %s", tracking.status_code.c_str());
+        }
+    }
+    ImGui::PopStyleColor();
+
+    ImGui::Spacing();
+    if (tracking.events.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kFaint));
+        ImGui::TextWrapped(
+            "История событий пуста. Ship24 может передать данные не сразу.");
+        ImGui::PopStyleColor();
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kAccent));
+        ImGui::TextUnformatted("История событий");
+        ImGui::PopStyleColor();
+        int event_index = 0;
+        for (const Ship24Event& event : tracking.events) {
+            ImGui::PushID(event_index++);
+            ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kAccent));
+            ImGui::TextUnformatted(ship24EventTime(event).c_str());
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            const Ship24StatusVisual event_visual =
+                ship24StatusVisual(event.status_milestone);
+            badge(event_visual.label.c_str(), event_visual.background,
+                  event_visual.foreground);
+
+            if (!event.location.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+                ImGui::Text("Место: %s", event.location.c_str());
+                ImGui::PopStyleColor();
+            }
+            if (!event.description.empty()) {
+                ImGui::TextWrapped("%s", event.description.c_str());
+            }
+            ImGui::Spacing();
+            ImGui::PopID();
+        }
+    }
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    ImGui::PopID();
+    ImGui::Spacing();
+}
+
 void ImGuiApp::renderJournalPage() {
     renderPageHeader("Журнал", "Контрольные точки и история доставки ваших посылок.");
     if (!simulation_) {
@@ -1652,6 +2064,7 @@ void ImGuiApp::renderJournalPage() {
 }
 
 void ImGuiApp::renderFrame() {
+    pollShip24Updates();
     if (active_client_id_ <= 0) {
         renderBackground();
         renderAuthScreen();
@@ -1688,6 +2101,8 @@ void ImGuiApp::run() {
 }
 
 void ImGuiApp::shutdown() {
+    joinShip24Requests();
+
     if (!initialized_) {
         return;
     }

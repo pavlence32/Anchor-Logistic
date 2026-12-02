@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
@@ -7,9 +8,12 @@
 #include <mutex>
 #include <memory>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "AddressSuggestions.h"
+#include "Ship24Service.h"
 #include "models.h"
 
 struct ImFont;
@@ -26,7 +30,8 @@ public:
     ImGuiApp(int width, int height, std::string title,
              LogisticService& logistics, IRepository& repo,
              SimulationEngine* simulation = nullptr,
-             ErrorDiagFn route_error_diag = nullptr);
+             ErrorDiagFn route_error_diag = nullptr,
+             Ship24Service* ship24 = nullptr);
     ~ImGuiApp();
 
     ImGuiApp(const ImGuiApp&) = delete;
@@ -42,7 +47,20 @@ private:
         Orders,
         Shipment,
         Warehouse,
+        Tracking,
         Journal
+    };
+
+    struct Ship24Request {
+        std::string tracking_number;
+        int client_id = 0;
+        int generation = 0;
+        std::chrono::steady_clock::time_point started_at{};
+        std::shared_ptr<std::atomic<bool>> done;
+        std::shared_ptr<Ship24UpdateResult> result;
+        std::thread worker;
+
+        ~Ship24Request();
     };
 
     struct AddressInput {
@@ -80,6 +98,8 @@ private:
                          const std::vector<WarehouseItem>& items);
     void renderShipmentPage();
     void renderWarehousePage();
+    void renderTrackingPage();
+    void renderShip24Card(const Ship24StoredTracking& record);
     void renderJournalPage();
     void renderEmptyState(const char* title, const char* hint);
     void navItem(const char* label, Page page);
@@ -88,6 +108,14 @@ private:
     void attemptLogin();
     void logoutClient();
     void refreshOrdersCache(bool force = false);
+
+    void submitShip24Update(const std::string& tracking_number);
+    void pollShip24Updates();
+    void joinShip24Requests();
+    void refreshShip24Cache();
+    bool ship24RequestActive(const std::string& tracking_number) const;
+    static std::string ship24RequestKey(int client_id,
+                                        const std::string& tracking_number);
 
     int width_;
     int height_;
@@ -136,6 +164,19 @@ private:
     std::chrono::steady_clock::time_point last_orders_refresh_{};
     std::unique_ptr<RouteMapView> route_map_;
     int map_order_id_ = 0;
+
+    Ship24Service* ship24_ = nullptr;
+    char ship24_tracking_input_[128]{};
+    std::string ship24_message_;
+    bool ship24_message_is_error_ = false;
+    std::vector<Ship24StoredTracking> cached_ship24_;
+    int cached_ship24_client_id_ = 0;
+    bool ship24_cache_dirty_ = true;
+    std::unordered_map<std::string, std::unique_ptr<Ship24Request>>
+        ship24_requests_;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point>
+        ship24_last_request_;
+    int ship24_generation_ = 0;
 
     mutable std::mutex events_mutex_;
     std::vector<std::string> recent_events_;

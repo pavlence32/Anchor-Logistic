@@ -173,6 +173,40 @@ bool Database::CreateTables() {
             order_id INTEGER REFERENCES orders(id)
         );
         CREATE INDEX IF NOT EXISTS idx_warehouse_client ON warehouse_items(client_id);
+
+        CREATE TABLE IF NOT EXISTS ship24_trackings (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id         INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+            tracking_number   TEXT NOT NULL,
+            tracker_id        TEXT NOT NULL DEFAULT '',
+            courier_code      TEXT NOT NULL DEFAULT '',
+            status_milestone  TEXT NOT NULL DEFAULT '',
+            status_code       TEXT NOT NULL DEFAULT '',
+            status_category   TEXT NOT NULL DEFAULT '',
+            updated_at        INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (client_id, tracking_number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_ship24_trackings_client
+            ON ship24_trackings(client_id);
+
+        CREATE TABLE IF NOT EXISTS ship24_events (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            tracking_id         INTEGER NOT NULL
+                                REFERENCES ship24_trackings(id) ON DELETE CASCADE,
+            event_key           TEXT NOT NULL,
+            event_id            TEXT NOT NULL DEFAULT '',
+            occurrence_datetime TEXT NOT NULL DEFAULT '',
+            occurred_at         INTEGER NOT NULL DEFAULT 0,
+            event_order         INTEGER NOT NULL DEFAULT 0,
+            location            TEXT NOT NULL DEFAULT '',
+            description         TEXT NOT NULL DEFAULT '',
+            status_code         TEXT NOT NULL DEFAULT '',
+            status_category     TEXT NOT NULL DEFAULT '',
+            status_milestone    TEXT NOT NULL DEFAULT '',
+            UNIQUE (tracking_id, event_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_ship24_events_tracking
+            ON ship24_events(tracking_id, event_order);
     )SQL";
 
     if (!Execute(schema)) return false;

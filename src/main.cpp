@@ -3,6 +3,9 @@
 #include "GeocodingService.h"
 #include "LogisticService.h"
 #include "RoutingService.h"
+#include "Ship24Client.h"
+#include "Ship24Service.h"
+#include "Ship24Store.h"
 #include "database.h"
 #include "events.h"
 #include "interface.h"
@@ -114,9 +117,15 @@ int main() {
     LogisticService logistics(repo, geocoder, router, warehouse);
     SimulationEngine simulation(repo, std::chrono::seconds(30), 1.0);
 
+    // Ship24 подключается отдельно от учебной симуляции. Ключ читается только
+    // из окружения; при его отсутствии интерфейс покажет понятное сообщение.
+    Ship24Client ship24_client(Ship24Client::apiKeyFromEnvironment());
+    DatabaseShip24Store ship24_store(db);
+    Ship24Service ship24_service(ship24_client, ship24_store);
+
     ImGuiApp app(
         1280, 820, "Anchor Logistic", logistics, repo, &simulation,
-        [&router]() { return router.lastError(); });
+        [&router]() { return router.lastError(); }, &ship24_service);
 
     if (!app.init()) {
         std::cerr << "Не удалось инициализировать интерфейс ImGui\n";

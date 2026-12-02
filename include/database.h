@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "models.h"
+#include "Ship24Types.h"
 
 class Database {
 public:
@@ -28,6 +29,14 @@ public:
     std::vector<WarehouseItem> GetWarehouseItems(int client_id);
     int AddShipment(const Order& order, const std::vector<int>& item_ids);
     bool ReleaseWarehouseItems(int order_id);
+
+    // Отслеживание Ship24 (отдельно от учебной симуляции доставки).
+    std::optional<Ship24StoredTracking> GetShip24Tracking(
+        int client_id, const std::string& tracking_number);
+    std::vector<Ship24StoredTracking> GetShip24Trackings(int client_id);
+    // Атомарно сохраняет запись и историю событий; повторные события
+    // обновляются, но не дублируются.
+    bool SaveShip24Tracking(const Ship24StoredTracking& record);
 
     // Транспорт.
     int AddVehicle(const Vehicle& vehicle);

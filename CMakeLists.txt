@@ -74,6 +74,7 @@ add_library(anchor_core STATIC
     src/database_orders.cpp
     src/database_vehicles.cpp
     src/database_warehouse.cpp
+    src/database_ship24.cpp
     src/events.cpp
     src/models.cpp
     src/LogisticService.cpp
@@ -81,6 +82,8 @@ add_library(anchor_core STATIC
     src/AddressSuggestions.cpp
     src/RoutingService.cpp
     src/RouteMap.cpp
+    src/Ship24Client.cpp
+    src/Ship24Service.cpp
 )
 
 target_include_directories(anchor_core
@@ -160,6 +163,7 @@ if(BUILD_TESTING)
             test/test_http_services.cpp
             test/test_warehouse.cpp
             test/test_route_map.cpp
+            test/test_ship24.cpp
         )
         target_include_directories(anchor_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
         target_include_directories(anchor_tests SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
