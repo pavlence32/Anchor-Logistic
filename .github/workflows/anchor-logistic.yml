@@ -69,41 +69,9 @@ jobs:
               --checks='-*,clang-analyzer-*,-clang-analyzer-optin.performance.Padding' \
               --warnings-as-errors='clang-analyzer-*'
 
-  test-platforms:
-    name: Build and test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04]
-
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build g++ catch2 libglfw3-dev libgl1-mesa-dev libsqlite3-dev libssl-dev
-
-      - name: Configure Linux
-        if: runner.os == 'Linux'
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DENABLE_COVERAGE=OFF
-
-      - name: Build application and tests
-        run: cmake --build build --config Debug --target anchor_logistic anchor_tests --parallel 2
-
-      - name: Run tests
-        run: ctest --test-dir build -C Debug --output-on-failure --no-tests=error
-
   build:
     name: Build release (${{ matrix.platform }})
-    needs: [test, test-platforms]
+    needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
     strategy:
@@ -114,6 +82,8 @@ jobs:
             platform: macos
           - os: ubuntu-24.04
             platform: linux
+          - os: windows-latest
+            platform: windows
 
     defaults:
       run:
@@ -135,10 +105,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++ libglfw3-dev libgl1-mesa-dev libsqlite3-dev libssl-dev
 
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        run: |
+          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install glfw3:x64-windows-static sqlite3:x64-windows-static openssl:x64-windows-static
+
       - name: Configure Anchor Logistic release
+        if: runner.os != 'Windows'
         run: |
           cmake -S . -B release-build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DENABLE_COVERAGE=OFF
+
+      - name: Configure Anchor Logistic Windows release
+        if: runner.os == 'Windows'
+        run: |
+          cmake -S . -B release-build -A x64 \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static \
+            '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>' \
             -DBUILD_TESTING=OFF \
             -DENABLE_COVERAGE=OFF
 
@@ -148,7 +134,11 @@ jobs:
       - name: Prepare release archive
         run: |
           mkdir -p release
-          cp release-build/anchor_logistic release/anchor_logistic
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            cp release-build/Release/anchor_logistic.exe release/anchor_logistic.exe
+          else
+            cp release-build/anchor_logistic release/anchor_logistic
+          fi
           tar -czf anchor-logistic-${{ matrix.platform }}.tar.gz -C release .
 
       - name: Upload release artifact
