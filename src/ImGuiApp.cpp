@@ -10,6 +10,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <utility>
+#include <openssl/crypto.h>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -458,7 +459,17 @@ void ImGuiApp::refreshOrdersCache(bool force) {
 
 void ImGuiApp::attemptLogin() {
     Client client;
-    if (logistics_.findClient(client_id_input_, client)) {
+    bool authenticated = false;
+    try {
+        authenticated = logistics_.authenticate(login_input_, password_input_, client);
+    } catch (const std::exception&) {
+        OPENSSL_cleanse(password_input_, sizeof(password_input_));
+        client_status_message_ = "Не удалось выполнить вход. Попробуйте ещё раз.";
+        client_status_is_error_ = true;
+        return;
+    }
+    OPENSSL_cleanse(password_input_, sizeof(password_input_));
+    if (authenticated) {
         active_client_id_ = client.Get_id();
         active_client_name_ = client.Get_name();
         active_client_phone_ = client.Get_phone();
@@ -473,7 +484,7 @@ void ImGuiApp::attemptLogin() {
         active_client_phone_.clear();
         active_client_info_.clear();
         client_status_message_ =
-            "Клиент с таким ID не найден. Создайте новый аккаунт.";
+            "Неверный логин или пароль.";
         client_status_is_error_ = true;
         refreshOrdersCache(true);
     }
@@ -486,7 +497,10 @@ void ImGuiApp::logoutClient() {
     active_client_info_.clear();
     client_status_message_.clear();
     order_status_message_.clear();
-    client_id_input_ = 0;
+    login_input_[0] = '\0';
+    OPENSSL_cleanse(password_input_, sizeof(password_input_));
+    OPENSSL_cleanse(reg_password_, sizeof(reg_password_));
+    OPENSSL_cleanse(reg_password_confirmation_, sizeof(reg_password_confirmation_));
     cancel_order_id_input_ = 0;
     order_weight_kg_ = 0.0;
     selected_item_ids_.clear();
@@ -757,16 +771,21 @@ void ImGuiApp::renderLoginForm() {
     popFont(small_font_);
     ImGui::PopStyleColor();
 
-    fieldLabel("ID клиента");
+    fieldLabel("Логин");
     ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputInt("##LoginId", &client_id_input_, 0, 0);
+    ImGui::InputText("##Login", login_input_, sizeof(login_input_));
+    fieldLabel("Пароль");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const bool submit = ImGui::InputText("##Password", password_input_, sizeof(password_input_),
+        ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::Dummy(ImVec2(0.0f, 2.0f));
 
-    if (accentButton("Войти в кабинет", ImVec2(-FLT_MIN, 44.0f))) {
+    if (accentButton("Войти в кабинет", ImVec2(-FLT_MIN, 44.0f)) || submit) {
         attemptLogin();
     }
     if (ghostButton("У меня нет аккаунта", ImVec2(-FLT_MIN, 40.0f))) {
         registration_mode_ = true;
+        OPENSSL_cleanse(password_input_, sizeof(password_input_));
         client_status_message_.clear();
         client_status_is_error_ = false;
     }
@@ -774,8 +793,8 @@ void ImGuiApp::renderLoginForm() {
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kFaint));
     ImGui::TextWrapped(
-        "ID выдаётся один раз при регистрации. Сохраните его, чтобы "
-        "входить в личный кабинет.");
+        "Введите логин и пароль, заданные при регистрации. Для старого аккаунта "
+        "без пароля используйте локальную команду --init-login (см. README).");
     ImGui::PopStyleColor();
 }
 
@@ -796,13 +815,27 @@ void ImGuiApp::renderRegistrationForm() {
 
     renderAddressInput("Адрес проживания", reg_address_);
 
+    fieldLabel("Логин (3–32: латиница, цифры, . - _)");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputText("##RegLogin", reg_login_, sizeof(reg_login_));
+    fieldLabel("Пароль (8–128 байт)");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputText("##RegPassword", reg_password_, sizeof(reg_password_), ImGuiInputTextFlags_Password);
+    fieldLabel("Повторите пароль");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputText("##RegPasswordConfirmation", reg_password_confirmation_,
+        sizeof(reg_password_confirmation_), ImGuiInputTextFlags_Password);
+
     ImGui::Dummy(ImVec2(0.0f, 2.0f));
     if (accentButton("Зарегистрироваться", ImVec2(-FLT_MIN, 44.0f))) {
         try {
-            const int new_id = logistics_.registerClient(
-                reg_name_, reg_phone_, reg_address_.text,
+            if (std::string(reg_password_) != reg_password_confirmation_)
+                throw std::invalid_argument("Пароли не совпадают");
+            const int new_id = logistics_.registerAccount(
+                reg_name_, reg_phone_, reg_address_.text, reg_login_, reg_password_,
                 reg_address_.selected ? &reg_address_.selected->coordinates : nullptr);
-            client_id_input_ = new_id;
+            std::snprintf(login_input_, sizeof(login_input_), "%s", reg_login_);
+            reg_login_[0] = '\0';
             active_client_id_ = 0;
             active_client_name_.clear();
             active_client_phone_.clear();
@@ -824,14 +857,9 @@ void ImGuiApp::renderRegistrationForm() {
             reg_address_.popup_requested = false;
             client_status_message_ =
                 "Ваш ID: " + std::to_string(new_id) +
-                ". Сохраните его для следующего входа. Теперь нажмите «Войти».";
+                ". Аккаунт создан. Для входа введите свой пароль.";
             client_status_is_error_ = false;
             refreshOrdersCache(true);
-        } catch (const ClientAlreadyRegistered& e) {
-            client_id_input_ = e.clientId();
-            registration_mode_ = false;
-            client_status_message_ = std::string(e.what()) + ". Нажмите «Войти».";
-            client_status_is_error_ = false;
         } catch (const std::invalid_argument& e) {
             client_status_message_ = std::string("Ошибка ввода: ") + e.what();
             client_status_is_error_ = true;
@@ -839,9 +867,13 @@ void ImGuiApp::renderRegistrationForm() {
             client_status_message_ = std::string("Ошибка регистрации: ") + e.what();
             client_status_is_error_ = true;
         }
+        OPENSSL_cleanse(reg_password_, sizeof(reg_password_));
+        OPENSSL_cleanse(reg_password_confirmation_, sizeof(reg_password_confirmation_));
     }
     if (ghostButton("Назад ко входу", ImVec2(-FLT_MIN, 40.0f))) {
         registration_mode_ = false;
+        OPENSSL_cleanse(reg_password_, sizeof(reg_password_));
+        OPENSSL_cleanse(reg_password_confirmation_, sizeof(reg_password_confirmation_));
         client_status_message_.clear();
         client_status_is_error_ = false;
     }

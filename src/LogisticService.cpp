@@ -52,6 +52,42 @@ int LogisticService::registerClient(const std::string &name,
     return repository_.addClient(name, phone, address, coordinates);
 }
 
+int LogisticService::registerAccount(const std::string& name, const std::string& phone,
+    const std::string& address, const std::string& login, const std::string& password,
+    const Coordinates* known_coordinates) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto normalized_login = auth::normalizeLogin(login);
+    auth::validatePassword(password);
+    const auto normalized_phone = normalizePhone(phone);
+    if (name.empty() || address.empty())
+        throw std::invalid_argument("Данные клиента не должны быть пустыми");
+    Client existing;
+    if (repository_.findClientByPhone(normalized_phone, existing))
+        throw std::invalid_argument("Этот телефон уже зарегистрирован. Войдите в существующий аккаунт");
+    ClientCredentials credentials;
+    if (repository_.findCredentials(normalized_login, credentials))
+        throw std::invalid_argument("Этот логин уже занят");
+    Coordinates coordinates;
+    if (known_coordinates) coordinates = *known_coordinates;
+    else if (!geocoder_.geocode(address, coordinates))
+        throw std::runtime_error("Не удалось определить координаты адреса");
+    credentials = {0, normalized_login, auth::hashPassword(password)};
+    return repository_.addClientWithCredentials(
+        Client(0, name, normalized_phone, address, coordinates), credentials);
+}
+
+bool LogisticService::authenticate(const std::string& login, const std::string& password,
+                                    Client& client) const {
+    client = Client{};
+    std::string normalized;
+    try { normalized = auth::normalizeLogin(login); }
+    catch (const std::invalid_argument&) { return false; }
+    ClientCredentials credentials;
+    const bool found = repository_.findCredentials(normalized, credentials);
+    const bool matches = auth::verifyPassword(password, credentials.password_hash);
+    return found && matches && repository_.findClient(credentials.client_id, client);
+}
+
 Courier LogisticService::reserveCourier(Transport transport)
 {
     const std::vector<Courier> couriers = repository_.getCouriers();

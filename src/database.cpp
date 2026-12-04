@@ -83,6 +83,12 @@ bool Database::CreateTables() {
             latitude  REAL NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS client_credentials (
+            client_id INTEGER PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE,
+            login TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS vehicles (
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
             type         TEXT NOT NULL CHECK (type IN ('Car', 'Truck')),

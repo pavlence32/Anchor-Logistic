@@ -106,7 +106,11 @@ private:
     ImFont* small_font_ = nullptr;
     ImFont* mono_font_ = nullptr;
 
-    int client_id_input_ = 1;
+    char login_input_[64]{};
+    char password_input_[256]{};
+    char reg_login_[64]{};
+    char reg_password_[256]{};
+    char reg_password_confirmation_[256]{};
     int active_client_id_ = 0;
     std::string active_client_name_;
     std::string active_client_phone_;

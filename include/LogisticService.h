@@ -35,6 +35,10 @@ public:
 
     Transport selectTransport(double weight_kg) const;
     bool findClient(int client_id, Client &client) const;
+    int registerAccount(const std::string& name, const std::string& phone,
+                        const std::string& address, const std::string& login,
+                        const std::string& password, const Coordinates* coordinates = nullptr);
+    bool authenticate(const std::string& login, const std::string& password, Client& client) const;
     int registerClient(const std::string &name, const std::string &phone,
                        const std::string &address, const Coordinates *coordinates = nullptr);
     int createOrder(int client_id, double weight_kg,

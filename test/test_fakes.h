@@ -46,6 +46,27 @@ public:
         return false;
     }
 
+    int addClientWithCredentials(const Client& client, const ClientCredentials& credentials) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto login = auth::normalizeLogin(credentials.login);
+        if (credentials_.count(login)) throw std::invalid_argument("Этот логин уже занят");
+        for (const auto& entry : clients_)
+            if (normalizePhone(entry.second.Get_phone()) == normalizePhone(client.Get_phone()))
+                throw std::invalid_argument("Этот телефон уже зарегистрирован");
+        const int id = next_client_++;
+        clients_[id] = Client(id, client.Get_name(), client.Get_phone(), client.Get_address(), client.Get_coords());
+        credentials_[login] = {id, login, credentials.password_hash};
+        return id;
+    }
+
+    bool findCredentials(const std::string& login, ClientCredentials& out) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = credentials_.find(login);
+        if (it == credentials_.end()) return false;
+        out = it->second;
+        return true;
+    }
+
     std::vector<Courier> getCouriers() override {
         std::lock_guard<std::mutex> lock(mutex_);
         std::vector<Courier> result;
@@ -178,6 +199,7 @@ public:
 private:
     std::mutex mutex_;
     std::map<int, Client> clients_;
+    std::map<std::string, ClientCredentials> credentials_;
     std::map<int, Courier> couriers_;
     std::map<int, Order> orders_;
     int next_client_{1};
