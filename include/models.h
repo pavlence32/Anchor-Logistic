@@ -93,11 +93,15 @@ private:
     std::time_t created_at;
     RouteResult route;
     std::string destination_address;
+    DeliveryTariff delivery_tariff;
+    double delivery_price;
 public:
     Order();
     Order(int id, int client_id, int courier_id, double weight_kg, Transport transport,
           OrderStatus status, std::time_t created_at, RouteResult route,
-          std::string destination_address = {});
+          std::string destination_address = {},
+          DeliveryTariff delivery_tariff = DeliveryTariff::Standard,
+          double delivery_price = 0.0);
     int Get_id() const;
     int Get_client_id() const;
     int Get_courier_id() const;
@@ -107,8 +111,19 @@ public:
     std::time_t Get_created_at() const;
     RouteResult Get_route() const;
     const std::string& Get_destination_address() const;
+    DeliveryTariff Get_delivery_tariff() const;
+    double Get_delivery_price() const;
     void Set_status(OrderStatus status);
     void Set_id(int value);
+};
+
+struct DeliveryQuote {
+    DeliveryTariff tariff = DeliveryTariff::Standard;
+    Transport transport = Transport::Car;
+    double price_byn = 0.0;
+    int eta_hours = 0;
+    bool available = false;
+    std::string unavailable_reason;
 };
 
 struct WarehouseItem {

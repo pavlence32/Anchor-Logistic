@@ -8,6 +8,7 @@
 #include <queue>
 #include <stdexcept>
 #include <string>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -34,6 +35,11 @@ public:
                     Coordinates warehouse = Coordinates{});
 
     Transport selectTransport(double weight_kg) const;
+    double estimateDistanceKm(Coordinates destination) const;
+    DeliveryQuote quoteDelivery(double weight_kg, Coordinates destination,
+                                DeliveryTariff tariff) const;
+    static double deliveryPrice(double weight_kg, double distance_km,
+                                DeliveryTariff tariff);
     bool findClient(int client_id, Client &client) const;
     int registerAccount(const std::string& name, const std::string& phone,
                         const std::string& address, const std::string& login,
@@ -48,7 +54,8 @@ public:
     void cancelOrder(int order_id);
     WarehouseItem registerWarehouseItem(int client_id, const std::string& tracking_number);
     int createShipment(int client_id, const std::vector<int>& item_ids,
-                       const std::string& destination = {}, const Coordinates* coordinates = nullptr);
+                       const std::string& destination = {}, const Coordinates* coordinates = nullptr,
+                       DeliveryTariff tariff = DeliveryTariff::Standard);
     static constexpr int warehouse_time_scale = 60;
     static constexpr int warehouse_route_hours = 6;
     static std::chrono::hours weightDelay(double weight_kg);
@@ -63,7 +70,8 @@ private:
     Courier reserveCourier(Transport transport);
     bool createOrderInternal(int client_id, double weight_kg, Order& created_order,
         const std::string& destination, const Coordinates* coordinates,
-        const std::vector<int>* item_ids);
+        const std::vector<int>* item_ids,
+        DeliveryTariff tariff = DeliveryTariff::Standard);
 };
 
 struct DeliveryJournalEntry {

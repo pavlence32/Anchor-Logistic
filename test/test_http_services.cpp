@@ -41,7 +41,8 @@ TEST_CASE("Геокодер отправляет адрес и обрабаты�
     local.server.Get("/search", [&](const httplib::Request& request, httplib::Response& response) {
         if (request.get_param_value("q") != "Минск, Ленина 1" ||
             request.has_param("countrycodes") ||
-            request.get_param_value("accept-language") != "en" ||
+            request.get_param_value("accept-language") != "ru" ||
+            request.get_header_value("Accept-Language") != "ru" ||
             request.get_param_value("format") != "json" ||
             request.get_header_value("User-Agent") != "Anchor-tests") {
             response.status = 400;
@@ -115,9 +116,9 @@ TEST_CASE("Photon возвращает подсказки и поднимает 
     local.server.Get("/api/", [&](const httplib::Request& request, httplib::Response& response) {
         if (request.get_param_value("q") != "минск лен" ||
             request.get_param_value("limit") != "7" ||
-            request.get_param_value("lang") != "en" || request.has_param("bbox") ||
+            request.get_param_value("lang") != "default" || request.has_param("bbox") ||
             request.has_param("lat") || request.has_param("lon") ||
-            request.get_header_value("Accept-Language") != "en") {
+            request.has_header("Accept-Language")) {
             response.status = 400;
         } else if (mode == 1) {
             response.status = 500;
@@ -138,6 +139,80 @@ TEST_CASE("Photon возвращает подсказки и поднимает 
     CHECK_FALSE(AddressSuggestions::search("минск лен", local.url).error.empty());
     local.stop();
     CHECK_FALSE(AddressSuggestions::search("минск лен", local.url).error.empty());
+}
+
+TEST_CASE("Поиск по организации работает с отдельной строкой уточнения", "[http][addresses]") {
+    LocalServer local;
+    local.server.Get("/api/", [](const httplib::Request&, httplib::Response& response) {
+        response.set_content(R"({"features":[
+            {"properties":{"city":"Мінск","street":"Ленина","name":"Магазин"},
+             "geometry":{"coordinates":[27.56,53.90]}},
+            {"properties":{"city":"Мінск","street":"Сурганава","name":"Минсктранс"},
+             "geometry":{"coordinates":[27.59,53.92]}}
+        ]})", "application/json");
+    });
+    local.start();
+    const auto result = AddressSuggestions::search("Минсктранс", local.url);
+    REQUIRE(result.error.empty());
+    REQUIRE(result.addresses.size() == 2);
+    CHECK(result.addresses[0].label == "Мінск, Сурганава");
+    CHECK(result.addresses[0].detail == "Минсктранс");
+    CHECK(result.addresses[0].coordinates.longitude == 27.59);
+}
+
+TEST_CASE("Русское название запрашивается по ID выбранного места и кэшируется", "[http][addresses][localization]") {
+    LocalServer local;
+    std::atomic<int> requests{0};
+    std::atomic<int> mode{0};
+    local.server.Get("/lookup", [&](const httplib::Request& request, httplib::Response& response) {
+        ++requests;
+        if (request.get_param_value("osm_ids") != "W330429129" ||
+            request.get_param_value("accept-language") != "ru" ||
+            request.get_param_value("addressdetails") != "1" ||
+            request.get_param_value("format") != "jsonv2" ||
+            request.get_header_value("Accept-Language") != "ru" ||
+            request.get_header_value("User-Agent") != GeocodingService::default_user_agent ||
+            request.has_param("q")) {
+            response.status = 400;
+        } else if (mode == 1) {
+            response.status = 503;
+        } else {
+            response.set_content(mode == 2 ? "[]" : R"([
+                {"osm_type":"way","osm_id":330429129,"name":"Минсктранс",
+                 "address":{"road":"улица Сурганова","city":"Минск","country":"Беларусь"}}
+            ])", "application/json");
+        }
+    });
+    local.start();
+    AddressSuggestion source{"Мінск, вуліца Сурганава 12, Беларусь", Coordinates(27.59, 53.92), {}};
+    source.osm_type = "W";
+    source.osm_id = 330429129;
+    source.house_number = "12";
+    mode = 1;
+    CHECK_FALSE(AddressSuggestions::localizeRussian(source, local.url).error.empty());
+    mode = 2;
+    CHECK_FALSE(AddressSuggestions::localizeRussian(source, local.url).error.empty());
+    mode = 0;
+    const auto result = AddressSuggestions::localizeRussian(source, local.url);
+    REQUIRE(result.error.empty());
+    REQUIRE(result.addresses.size() == 1);
+    CHECK(result.addresses[0].label == "Минск, улица Сурганова 12, Беларусь");
+    CHECK(result.addresses[0].coordinates.longitude == source.coordinates.longitude);
+    CHECK(requests == 3);
+    local.stop();
+    source.coordinates = Coordinates(27.60, 53.93);
+    const auto cached = AddressSuggestions::localizeRussian(source, local.url);
+    REQUIRE(cached.addresses.size() == 1);
+    CHECK(cached.addresses[0].label == result.addresses[0].label);
+    CHECK(cached.addresses[0].coordinates.longitude == 27.60);
+    CHECK(cached.addresses[0].coordinates.latitude == 53.93);
+    CHECK(requests == 3);
+    // Для другого объекта сеть недоступна: исходный адрес остаётся у вызывающего.
+    source.osm_id = 9999;
+    CHECK_FALSE(AddressSuggestions::localizeRussian(source, local.url).error.empty());
+    source.osm_type = "invalid";
+    CHECK_FALSE(AddressSuggestions::localizeRussian(source, local.url).error.empty());
+    CHECK(source.label == "Мінск, вуліца Сурганава 12, Беларусь");
 }
 
 TEST_CASE("HTTP-сервисы отклоняют некорректные настройки", "[http]") {

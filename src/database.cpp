@@ -120,6 +120,9 @@ bool Database::CreateTables() {
                 )
             ),
             created_at   INTEGER NOT NULL,
+            delivery_tariff TEXT NOT NULL DEFAULT 'Standard'
+                CHECK (delivery_tariff IN ('Economy', 'Standard', 'Express')),
+            delivery_price REAL NOT NULL DEFAULT 0 CHECK (delivery_price >= 0),
 
             FOREIGN KEY (client_id)
                 REFERENCES clients(id)
@@ -183,8 +186,10 @@ bool Database::CreateTables() {
 
     if (!Execute(schema)) return false;
 
-    // Совместимость с базами, созданными до добавления адреса получателя.
+    // Миграция баз, созданных до сохранения адреса и выбранного тарифа.
     bool has_destination = false;
+    bool has_tariff = false;
+    bool has_price = false;
     {
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(db_, "PRAGMA table_info(orders);", -1, &stmt, nullptr) != SQLITE_OK)
@@ -193,12 +198,21 @@ bool Database::CreateTables() {
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             if (db_internal::ColumnText(stmt, 1) == "destination_address")
                 has_destination = true;
+            else if (db_internal::ColumnText(stmt, 1) == "delivery_tariff")
+                has_tariff = true;
+            else if (db_internal::ColumnText(stmt, 1) == "delivery_price")
+                has_price = true;
         }
     }
-    return has_destination || Execute(
+    if (!has_destination && !Execute(
         "ALTER TABLE orders ADD COLUMN destination_address TEXT NOT NULL DEFAULT '';"
         "UPDATE orders SET destination_address = COALESCE("
-        "(SELECT address FROM clients WHERE clients.id = orders.client_id), '');");
+        "(SELECT address FROM clients WHERE clients.id = orders.client_id), '');")) return false;
+    if (!has_tariff && !Execute(
+        "ALTER TABLE orders ADD COLUMN delivery_tariff TEXT NOT NULL DEFAULT 'Standard';")) return false;
+    if (!has_price && !Execute(
+        "ALTER TABLE orders ADD COLUMN delivery_price REAL NOT NULL DEFAULT 0;")) return false;
+    return true;
 }
 
 OrderStatus Database::StatusFromString(const std::string& value) {

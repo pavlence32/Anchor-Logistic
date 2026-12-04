@@ -15,6 +15,12 @@ enum class Transport
     Car,
     Truck
 };
+enum class DeliveryTariff
+{
+    Economy,
+    Standard,
+    Express
+};
 const char * toString(OrderStatus s);
 const char * toString (Transport a);
 class StatusEvent

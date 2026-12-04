@@ -98,12 +98,141 @@ TEST_CASE("Ответ Photon содержит адрес и координаты
     ]})");
     REQUIRE(result.error.empty());
     REQUIRE(result.addresses.size() == 1);
-    CHECK(result.addresses[0].label == "Минск, Ленина, 12");
+    CHECK(result.addresses[0].label == "Минск, Ленина 12");
     CHECK(result.addresses[0].coordinates.longitude == 27.56);
     CHECK(result.addresses[0].coordinates.latitude == 53.90);
     CHECK_FALSE(AddressSuggestions::parseResponse("not JSON").error.empty());
     CHECK_FALSE(AddressSuggestions::parseResponse(R"({"features":null})").error.empty());
     CHECK(AddressSuggestions::parseResponse(R"({"features":[]})").addresses.empty());
+}
+
+TEST_CASE("Подсказки показывают город улицу и дом без микрорайонов и организаций", "[addresses]") {
+    const auto result = AddressSuggestions::parseResponse(R"({"features":[
+        {"properties":{"city":"Мінск","district":"Сельгаспасёлак","street":"вуліца Сурганава",
+          "housenumber":"12А","name":"Минсктранс","state":"Мінск","country":"Беларусь","postcode":"220013"},
+         "geometry":{"coordinates":[27.59,53.92]}},
+        {"properties":{"city":"  Минск  ","street":" улица   Ленина ","housenumber":" 5 корпус 2 ","country":" Беларусь "},
+         "geometry":{"coordinates":[27.56,53.90]}},
+        {"properties":{"city":"Łódź","street":"ulica Świętego Józefa","housenumber":"7/9",
+          "name":"Parafia","state":"Łódzkie","country":"Polska"},
+         "geometry":{"coordinates":[19.45,51.76]}}
+    ]})");
+    REQUIRE(result.error.empty());
+    REQUIRE(result.addresses.size() == 3);
+    CHECK(result.addresses[0].label == "Мінск, вуліца Сурганава 12А, Беларусь");
+    CHECK(result.addresses[0].detail == "Минсктранс");
+    CHECK(result.addresses[0].coordinates.longitude == 27.59);
+    CHECK(result.addresses[0].coordinates.latitude == 53.92);
+    CHECK(result.addresses[1].label == "Минск, улица Ленина 5 корпус 2, Беларусь");
+    CHECK(result.addresses[1].detail.empty());
+    CHECK(result.addresses[2].label == "Łódź, ulica Świętego Józefa 7/9, Polska");
+    CHECK(result.addresses[2].detail == "Parafia · Łódzkie");
+    CHECK(result.addresses[2].label.find('?') == std::string::npos);
+}
+
+TEST_CASE("Подсказки без полного адреса сохраняют название места и доступные части", "[addresses]") {
+    const auto result = AddressSuggestions::parseResponse(R"({"features":[
+        {"properties":{"name":"Мінск","state":"МІНСК","country":"Беларусь"},
+         "geometry":{"coordinates":[27.56,53.90]}},
+        {"properties":{"city":"Мінск","name":"праспект Незалежнасці","osm_key":"highway","country":"Беларусь"},
+         "geometry":{"coordinates":[27.57,53.91]}},
+        {"properties":{"city":"Vilnius","name":"Geležinkelio stotis","country":"Lietuva"},
+         "geometry":{"coordinates":[25.28,54.67]}},
+        {"properties":{"locality":"Вёска","street":"Цэнтральная","housenumber":"2","country":"Беларусь"},
+         "geometry":{"coordinates":[27,53]}},
+        {"properties":{"street":"Лесная","housenumber":"3","state":"Минская область","country":"Беларусь"},
+         "geometry":{"coordinates":[27.1,53.1]}},
+        {"properties":{"district":"Сельский район","state":"Область","country":"Страна"},
+         "geometry":{"coordinates":[27.2,53.2]}},
+        {"properties":{"name":"12","housenumber":"12","country":"Беларусь"},
+         "geometry":{"coordinates":[27.3,53.3]}}
+    ]})");
+    REQUIRE(result.addresses.size() == 7);
+    CHECK(result.addresses[0].label == "Мінск, Беларусь");
+    CHECK(result.addresses[1].label == "Мінск, праспект Незалежнасці, Беларусь");
+    CHECK(result.addresses[2].label == "Vilnius, Geležinkelio stotis, Lietuva");
+    CHECK(result.addresses[3].label == "Вёска, Цэнтральная 2, Беларусь");
+    CHECK(result.addresses[4].label == "Лесная 3, Минская область, Беларусь");
+    CHECK(result.addresses[5].label == "Сельский район, Область, Страна");
+    CHECK(result.addresses[6].label == "12, Беларусь");
+}
+
+TEST_CASE("Одинаковые подписи разных мест не подменяют координаты", "[addresses]") {
+    const auto result = AddressSuggestions::parseResponse(R"({"features":[
+        {"properties":{"city":"Мінск","street":"Сурганава","name":"Магазин"},
+         "geometry":{"coordinates":[27.56,53.90]}},
+        {"properties":{"city":"Мінск","street":"Сурганава","name":"Аптека"},
+         "geometry":{"coordinates":[27.57,53.91]}},
+        {"properties":{"city":"Мінск","street":"Сурганава","name":"Дубликат"},
+         "geometry":{"coordinates":[27.56,53.90]}}
+    ]})");
+    REQUIRE(result.addresses.size() == 2);
+    CHECK(result.addresses[0].label == "Мінск, Сурганава");
+    CHECK(result.addresses[1].label == result.addresses[0].label);
+    CHECK(result.addresses[0].coordinates.longitude == 27.56);
+    CHECK(result.addresses[1].coordinates.longitude == 27.57);
+    CHECK(result.addresses[0].detail == "Магазин");
+    CHECK(result.addresses[1].detail == "Аптека");
+    // Знак вопроса в запросе — буквальный символ, не шаблон regex.
+    CHECK_FALSE(AddressSuggestions::matches("12?", "Минск, улица Ленина 12"));
+    CHECK(AddressSuggestions::matches("12?", "Минск, улица Ленина 12?"));
+}
+
+TEST_CASE("Выбранный OSM-адрес получает русское название без смены координат", "[addresses][localization]") {
+    const auto suggestions = AddressSuggestions::parseResponse(R"({"features":[
+        {"properties":{"osm_type":"W","osm_id":330429129,"city":"Мінск",
+          "street":"вуліца Сурганава","housenumber":"12","country":"Беларусь"},
+         "geometry":{"coordinates":[27.5929784,53.9266049]}}
+    ]})");
+    REQUIRE(suggestions.addresses.size() == 1);
+    const auto& source = suggestions.addresses[0];
+    CHECK(source.osm_type == "W");
+    CHECK(source.osm_id == 330429129);
+    CHECK(source.house_number == "12");
+    const auto result = AddressSuggestions::parseRussianResponse(R"([
+        {"osm_type":"way","osm_id":330429129,"lat":"0","lon":"0","name":"Минсктранс",
+         "address":{"road":"улица Сурганова","city":"Минск","suburb":"Сельхозпосёлок",
+                    "house_number":"12","country":"Беларусь"}}
+    ])", source);
+    REQUIRE(result.error.empty());
+    REQUIRE(result.addresses.size() == 1);
+    CHECK(result.addresses[0].label == "Минск, улица Сурганова 12, Беларусь");
+    CHECK(result.addresses[0].detail == "Минсктранс");
+    CHECK(result.addresses[0].coordinates.longitude == source.coordinates.longitude);
+    CHECK(result.addresses[0].coordinates.latitude == source.coordinates.latitude);
+    CHECK(result.addresses[0].osm_id == source.osm_id);
+    // Если номер дома есть в Photon, неполные данные lookup не должны его терять.
+    const auto incomplete = AddressSuggestions::parseRussianResponse(R"([
+        {"osm_type":"way","osm_id":330429129,
+         "address":{"road":"улица Сурганова","city":"Минск","country":"Беларусь"}}
+    ])", source);
+    REQUIRE(incomplete.addresses.size() == 1);
+    CHECK(incomplete.addresses[0].label == "Минск, улица Сурганова 12, Беларусь");
+}
+
+TEST_CASE("Русское название используется только для того же объекта OSM", "[addresses][localization]") {
+    AddressSuggestion source{"Исходный адрес", Coordinates(27, 53), {}};
+    source.osm_type = "N";
+    source.osm_id = 42;
+    for (const std::string body : {
+            "not JSON", "{}", "[]", "[null]",
+            R"([{"osm_type":"node","osm_id":43,"address":{"city":"Другой город"}}])",
+            R"([{"osm_type":"way","osm_id":42,"address":{"city":"Другой объект"}}])",
+            R"([{"osm_type":"node","osm_id":"42","address":{"city":"Город"}}])",
+            R"([{"osm_type":"node","osm_id":42,"address":null}])",
+            R"([{"osm_type":"node","osm_id":42,"address":{"country":"Беларусь"}}])"}) {
+        const auto result = AddressSuggestions::parseRussianResponse(body, source);
+        CHECK(result.addresses.empty());
+        CHECK_FALSE(result.error.empty());
+    }
+    const auto rural = AddressSuggestions::parseRussianResponse(R"([
+        {"osm_type":"node","osm_id":42,"name":"Деревня",
+         "address":{"village":"Деревня","state":"Минская область","country":"Беларусь"}}
+    ])", source);
+    REQUIRE(rural.addresses.size() == 1);
+    CHECK(rural.addresses[0].label == "Деревня, Беларусь");
+    CHECK(rural.addresses[0].detail == "Минская область");
+    CHECK(source.label == "Исходный адрес");
 }
 
 TEST_CASE("Города контрольных точек следуют геометрии автомобильного маршрута", "[routing][journal]") {

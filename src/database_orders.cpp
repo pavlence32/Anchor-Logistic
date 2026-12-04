@@ -9,7 +9,8 @@ const char* kOrderSelect =
     "SELECT o.id, o.client_id, o.courier_id, o.weight_kg, o.transport, "
     "o.status, o.created_at, "
     "COALESCE(r.distance_meters, 0) AS distance_m, "
-    "COALESCE(r.duration_seconds, 0) AS duration_s, o.destination_address "
+    "COALESCE(r.duration_seconds, 0) AS duration_s, o.destination_address, "
+    "o.delivery_tariff, o.delivery_price "
     "FROM orders o "
     "LEFT JOIN routes r ON r.order_id = o.id ";
 
@@ -36,7 +37,9 @@ Order Database::ReadOrder(sqlite3_stmt* stmt) {
         StatusFromString(db_internal::ColumnText(stmt, 5)),
         static_cast<std::time_t>(sqlite3_column_int64(stmt, 6)),
         route,
-        db_internal::ColumnText(stmt, 9)
+        db_internal::ColumnText(stmt, 9),
+        db_internal::DeliveryTariffFromDb(db_internal::ColumnText(stmt, 10)),
+        sqlite3_column_double(stmt, 11)
     );
 }
 
@@ -122,8 +125,8 @@ int Database::AddOrder(const Order& order) {
     {
         const char* sql =
             "INSERT INTO orders "
-            "(client_id, courier_id, weight_kg, transport, status, created_at, destination_address) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?);";
+            "(client_id, courier_id, weight_kg, transport, status, created_at, destination_address, "
+            "delivery_tariff, delivery_price) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);";
 
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
@@ -151,6 +154,8 @@ int Database::AddOrder(const Order& order) {
         sqlite3_bind_int64(
             stmt, 6, static_cast<sqlite3_int64>(order.Get_created_at()));
         sqlite3_bind_text(stmt, 7, order.Get_destination_address().c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 8, db_internal::DeliveryTariffToDb(order.Get_delivery_tariff()), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_double(stmt, 9, order.Get_delivery_price());
 
         if (sqlite3_step(stmt) != SQLITE_DONE) {
             std::cerr << "AddOrder step error: " << sqlite3_errmsg(db_) << '\n';
