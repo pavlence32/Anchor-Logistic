@@ -38,8 +38,8 @@ public:
     double estimateDistanceKm(Coordinates destination) const;
     DeliveryQuote quoteDelivery(double weight_kg, Coordinates destination,
                                 DeliveryTariff tariff) const;
-    static double deliveryPrice(double weight_kg, double distance_km,
-                                DeliveryTariff tariff);
+    static double deliveryPriceUsd(double weight_kg, double distance_km,
+                                   DeliveryTariff tariff);
     bool findClient(int client_id, Client &client) const;
     int registerAccount(const std::string& name, const std::string& phone,
                         const std::string& address, const std::string& login,

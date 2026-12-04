@@ -155,7 +155,7 @@ int Database::AddOrder(const Order& order) {
             stmt, 6, static_cast<sqlite3_int64>(order.Get_created_at()));
         sqlite3_bind_text(stmt, 7, order.Get_destination_address().c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 8, db_internal::DeliveryTariffToDb(order.Get_delivery_tariff()), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_double(stmt, 9, order.Get_delivery_price());
+        sqlite3_bind_double(stmt, 9, order.Get_delivery_price_usd());
 
         if (sqlite3_step(stmt) != SQLITE_DONE) {
             std::cerr << "AddOrder step error: " << sqlite3_errmsg(db_) << '\n';

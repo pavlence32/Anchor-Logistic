@@ -68,7 +68,7 @@ int Database::AddShipment(const Order& order, const std::vector<int>& item_ids) 
         sqlite3_bind_int64(insert, 6, order.Get_created_at());
         sqlite3_bind_text(insert, 7, order.Get_destination_address().c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(insert, 8, db_internal::DeliveryTariffToDb(order.Get_delivery_tariff()), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_double(insert, 9, order.Get_delivery_price());
+        sqlite3_bind_double(insert, 9, order.Get_delivery_price_usd());
         if (sqlite3_step(insert) != SQLITE_DONE) throw std::runtime_error("Не удалось сохранить посылку");
         const int id = static_cast<int>(sqlite3_last_insert_rowid(db_));
         if (!InsertRoute(id, order.Get_route())) throw std::runtime_error("Не удалось сохранить маршрут");

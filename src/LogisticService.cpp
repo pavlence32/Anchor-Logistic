@@ -39,8 +39,8 @@ double LogisticService::estimateDistanceKm(Coordinates destination) const {
     return straight_line_km * 1.25; // приблизительная поправка на дорожный маршрут
 }
 
-double LogisticService::deliveryPrice(double weight_kg, double distance_km,
-                                      DeliveryTariff tariff) {
+double LogisticService::deliveryPriceUsd(double weight_kg, double distance_km,
+                                         DeliveryTariff tariff) {
     double base = 0.0;
     double per_km = 0.0;
     double per_kg = 0.0;
@@ -86,7 +86,7 @@ DeliveryQuote LogisticService::quoteDelivery(double weight_kg, Coordinates desti
         return quote;
     }
     const double distance_km = estimateDistanceKm(destination);
-    quote.price_byn = deliveryPrice(weight_kg, distance_km, tariff);
+    quote.price_usd = deliveryPriceUsd(weight_kg, distance_km, tariff);
     const bool truck = quote.transport == Transport::Truck;
     const double speed_kmh = truck ? 50.0 : 60.0;
     double travel_factor = 1.0;
@@ -212,7 +212,7 @@ WarehouseItem LogisticService::registerWarehouseItem(int client_id, const std::s
     WarehouseItem item;
     item.client_id = client_id;
     item.tracking_number = normalized;
-    item.weight_kg = std::uniform_int_distribution<int>(1, 10)(random);
+    item.weight_kg = std::uniform_int_distribution<int>(2, 50)(random);
     item.registered_at = std::time(nullptr);
     item.arrives_at = item.registered_at + warehouse_route_hours * 3600 / warehouse_time_scale;
     item.id = repository_.addWarehouseItem(item);
@@ -280,8 +280,8 @@ bool LogisticService::createOrderInternal(int client_id, double weight_kg, Order
                 OrderStatus::Assigned, std::time(nullptr), route,
                 destination.empty() ? client.Get_address() : destination,
                 item_ids ? tariff : DeliveryTariff::Standard,
-                deliveryPrice(weight_kg, route.distance_m / 1000.0,
-                              item_ids ? tariff : DeliveryTariff::Standard));
+                deliveryPriceUsd(weight_kg, route.distance_m / 1000.0,
+                                 item_ids ? tariff : DeliveryTariff::Standard));
     try
     {
         order.Set_id(item_ids ? repository_.addShipment(order, *item_ids) : repository_.addOrder(order));

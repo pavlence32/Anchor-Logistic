@@ -55,16 +55,16 @@ void Vehicle::Set_available(bool value) { available = value; }
 Order::Order()
     : id(0), client_id(0), courier_id(0), weight_kg(0.0),
       transport(Transport::Car), status(OrderStatus::Created), created_at(0),
-      route(), delivery_tariff(DeliveryTariff::Standard), delivery_price(0.0) {}
+      route(), delivery_tariff(DeliveryTariff::Standard), delivery_price_usd(0.0) {}
 
 Order::Order(int id_value, int client_id_value, int courier_id_value,
              double weight, Transport transport_value, OrderStatus status_value,
              std::time_t created, RouteResult route_value, std::string destination,
-             DeliveryTariff tariff, double price)
+             DeliveryTariff tariff, double price_usd)
     : id(id_value), client_id(client_id_value), courier_id(courier_id_value),
       weight_kg(weight), transport(transport_value), status(status_value),
        created_at(created), route(route_value), destination_address(std::move(destination)),
-       delivery_tariff(tariff), delivery_price(price) {}
+       delivery_tariff(tariff), delivery_price_usd(price_usd) {}
 
 int Order::Get_id() const { return id; }
 int Order::Get_client_id() const { return client_id; }
@@ -76,6 +76,6 @@ std::time_t Order::Get_created_at() const { return created_at; }
 RouteResult Order::Get_route() const { return route; }
 const std::string& Order::Get_destination_address() const { return destination_address; }
 DeliveryTariff Order::Get_delivery_tariff() const { return delivery_tariff; }
-double Order::Get_delivery_price() const { return delivery_price; }
+double Order::Get_delivery_price_usd() const { return delivery_price_usd; }
 void Order::Set_status(OrderStatus value) { status = value; }
 void Order::Set_id(int value) { id = value; }

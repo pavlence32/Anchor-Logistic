@@ -1397,8 +1397,8 @@ void ImGuiApp::renderOrderCard(const Order& order,
     ImGui::PopStyleColor();
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
-    ImGui::Text("| %s · %.2f BYN", tariffLabel(order.Get_delivery_tariff()),
-                order.Get_delivery_price());
+    ImGui::Text("| %s | %.2f USD", tariffLabel(order.Get_delivery_tariff()),
+                order.Get_delivery_price_usd());
     ImGui::PopStyleColor();
 
     const std::string& destination = order.Get_destination_address();
@@ -1592,6 +1592,8 @@ void ImGuiApp::renderShipmentPage() {
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
 
+    DeliveryQuote selected_quote;
+    if (!selected_item_ids_.empty()) {
     ImGui::Spacing();
     Client quote_client;
     Coordinates quote_destination;
@@ -1637,38 +1639,51 @@ void ImGuiApp::renderShipmentPage() {
     const DeliveryTariff tariffs[] = {
         DeliveryTariff::Economy, DeliveryTariff::Standard, DeliveryTariff::Express
     };
-    if (ImGui::BeginTable("##DeliveryTariffChoices", 3,
-                          ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)) {
-        for (std::size_t i = 0; i < 3; ++i) {
-            const DeliveryTariff tariff = tariffs[i];
-            const DeliveryQuote& quote = delivery_quotes_[i];
-            ImGui::TableNextColumn();
-            ImGui::PushID(static_cast<int>(tariff));
-            ImGui::BeginDisabled(!quote.available);
-            if (ImGui::Selectable(tariffLabel(tariff), selected_delivery_tariff_ == tariff,
-                                  ImGuiSelectableFlags_None, ImVec2(-FLT_MIN, 0.0f)))
-                selected_delivery_tariff_ = tariff;
-            ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
-            ImGui::TextUnformatted(tariffDescription(tariff));
-            ImGui::PopStyleColor();
-            ImGui::Text("%s транспорт", shortTransport(quote.transport));
-            if (quote.available) {
-                ImGui::Text("≈ %.2f BYN", quote.price_byn);
-                ImGui::Text("≈ %d ч", quote.eta_hours);
-            } else {
-                ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kFaint));
-                ImGui::TextWrapped("%s", quote.unavailable_reason.c_str());
-                ImGui::PopStyleColor();
-            }
-            ImGui::EndDisabled();
-            ImGui::PopID();
+    for (std::size_t i = 0; i < 3; ++i) {
+        const DeliveryTariff tariff = tariffs[i];
+        const DeliveryQuote& quote = delivery_quotes_[i];
+        ImGui::PushID(static_cast<int>(tariff));
+        ImGui::BeginDisabled(!quote.available);
+        const ImVec2 card_min = ImGui::GetCursorScreenPos();
+        const float card_width = ImGui::GetContentRegionAvail().x;
+        const float card_height = quote.available ? 78.0f : 60.0f;
+        const bool selected = selected_delivery_tariff_ == tariff;
+        if (ImGui::Selectable("##DeliveryOption", selected,
+                              ImGuiSelectableFlags_None,
+                              ImVec2(card_width, card_height)))
+            selected_delivery_tariff_ = tariff;
+
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const ImVec2 card_max(card_min.x + card_width, card_min.y + card_height);
+        draw->AddRect(card_min, card_max,
+                      ImGui::GetColorU32(colorOf(selected ? kAccent : kBorderSoft)), 8.0f);
+        const ImU32 title_color = ImGui::GetColorU32(
+            colorOf(quote.available ? kText : kMuted));
+        const ImVec2 text_pos(card_min.x + 12.0f, card_min.y + 8.0f);
+        const float font_size = ImGui::GetFontSize();
+        draw->AddText(text_pos, title_color, tariffLabel(tariff));
+        draw->AddText(ImVec2(text_pos.x + 100.0f, text_pos.y),
+                      ImGui::GetColorU32(colorOf(kMuted)),
+                      tariffDescription(tariff));
+        char details[256];
+        if (quote.available) {
+            std::snprintf(details, sizeof(details),
+                "Транспорт: %s | Цена: %.2f USD | Срок: около %d ч",
+                shortTransport(quote.transport), quote.price_usd, quote.eta_hours);
+        } else {
+            std::snprintf(details, sizeof(details), "%s", quote.unavailable_reason.c_str());
         }
-        ImGui::EndTable();
+        draw->AddText(ImVec2(text_pos.x, text_pos.y + font_size + 10.0f),
+                      ImGui::GetColorU32(colorOf(quote.available ? kMuted : kFaint)), details);
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        ImGui::Spacing();
     }
-    const DeliveryQuote& selected_quote = delivery_quotes_[static_cast<std::size_t>(selected_delivery_tariff_)];
+    selected_quote = delivery_quotes_[static_cast<std::size_t>(selected_delivery_tariff_)];
     ImGui::EndChild();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
+    }
 
     ImGui::Spacing();
     ImGui::BeginDisabled(selected_item_ids_.empty() || !selected_quote.available || (!use_account_address_ &&
@@ -1694,7 +1709,7 @@ void ImGuiApp::renderShipmentPage() {
             if (repo_.findOrder(order_id, created_order)) {
                 order_status_message_ += ". Тариф «" + std::string(tariffLabel(
                     created_order.Get_delivery_tariff())) + "», " +
-                    formatMoney(created_order.Get_delivery_price()) + " BYN.";
+                    formatMoney(created_order.Get_delivery_price_usd()) + " USD.";
             }
             order_status_is_error_ = false;
             pushStatusLog("Создан заказ #" + std::to_string(order_id));
