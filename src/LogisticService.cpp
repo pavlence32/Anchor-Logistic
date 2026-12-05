@@ -24,6 +24,87 @@ Transport LogisticService::selectTransport(double weight_kg) const
     throw std::invalid_argument("Вес груза превышает грузоподъемность транспорта");
 }
 
+double LogisticService::estimateDistanceKm(Coordinates destination) const {
+    constexpr double earth_radius_km = 6371.0;
+    constexpr double radians = 3.14159265358979323846 / 180.0;
+    const double from_lat = warehouse_.latitude * radians;
+    const double to_lat = destination.latitude * radians;
+    const double delta_lat = (destination.latitude - warehouse_.latitude) * radians;
+    const double delta_lon = (destination.longitude - warehouse_.longitude) * radians;
+    const double a = std::sin(delta_lat / 2.0) * std::sin(delta_lat / 2.0) +
+        std::cos(from_lat) * std::cos(to_lat) *
+        std::sin(delta_lon / 2.0) * std::sin(delta_lon / 2.0);
+    const double straight_line_km = earth_radius_km * 2.0 *
+        std::atan2(std::sqrt(a), std::sqrt(std::max(0.0, 1.0 - a)));
+    return straight_line_km * 1.25; // приблизительная поправка на дорожный маршрут
+}
+
+double LogisticService::deliveryPriceUsd(double weight_kg, double distance_km,
+                                         DeliveryTariff tariff) {
+    double base = 0.0;
+    double per_km = 0.0;
+    double per_kg = 0.0;
+    switch (tariff) {
+        case DeliveryTariff::Economy: base = 4.0; per_km = 0.10; per_kg = 0.12; break;
+        case DeliveryTariff::Standard: base = 6.0; per_km = 0.16; per_kg = 0.20; break;
+        case DeliveryTariff::Express: base = 10.0; per_km = 0.25; per_kg = 0.30; break;
+    }
+    return std::round((base + std::max(0.0, distance_km) * per_km +
+                       std::max(0.0, weight_kg) * per_kg) * 100.0) / 100.0;
+}
+
+DeliveryQuote LogisticService::quoteDelivery(double weight_kg, Coordinates destination,
+                                               DeliveryTariff tariff) const {
+    DeliveryQuote quote;
+    quote.tariff = tariff;
+    try {
+        const Transport automatic = selectTransport(weight_kg);
+        if (tariff == DeliveryTariff::Economy) {
+            quote.transport = Transport::Truck;
+        } else if (tariff == DeliveryTariff::Express) {
+            if (weight_kg > car_capacity_kg)
+                throw std::invalid_argument("Экспресс доступен для посылок до 20 кг");
+            quote.transport = Transport::Car;
+        } else {
+            quote.transport = automatic;
+        }
+    } catch (const std::invalid_argument& error) {
+        quote.unavailable_reason = error.what();
+        return quote;
+    }
+    if (weight_kg > truck_capacity_kg) {
+        quote.unavailable_reason = "Вес превышает ограничение 1000 кг";
+        return quote;
+    }
+    const auto couriers = repository_.getCouriers();
+    const bool courier_available = std::any_of(couriers.begin(), couriers.end(),
+        [&](const Courier& courier) {
+            return courier.Is_available() && courier.Get_transport() == quote.transport;
+        });
+    if (!courier_available) {
+        quote.unavailable_reason = "Нет свободного курьера для этого тарифа";
+        return quote;
+    }
+    const double distance_km = estimateDistanceKm(destination);
+    quote.price_usd = deliveryPriceUsd(weight_kg, distance_km, tariff);
+    const bool truck = quote.transport == Transport::Truck;
+    const double speed_kmh = truck ? 50.0 : 60.0;
+    double travel_factor = 1.0;
+    int handling_hours = 12;
+    if (tariff == DeliveryTariff::Economy) {
+        travel_factor = 1.5;
+        handling_hours = 24;
+    } else if (tariff == DeliveryTariff::Express) {
+        travel_factor = 0.65;
+        handling_hours = 3;
+    }
+    const double hours = distance_km / speed_kmh * travel_factor +
+        static_cast<double>(weightDelay(weight_kg).count()) + handling_hours;
+    quote.eta_hours = std::max(1, static_cast<int>(std::ceil(hours)));
+    quote.available = true;
+    return quote;
+}
+
 bool LogisticService::findClient(int client_id, Client &client) const
 {
     if (client_id <= 0)
@@ -54,6 +135,42 @@ int LogisticService::registerClient(const std::string &name,
     else if (!geocoder_.geocode(address, coordinates))
         throw std::runtime_error("Не удалось определить координаты адреса");
     return repository_.addClient(name, phone, address, coordinates);
+}
+
+int LogisticService::registerAccount(const std::string& name, const std::string& phone,
+    const std::string& address, const std::string& login, const std::string& password,
+    const Coordinates* known_coordinates) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto normalized_login = auth::normalizeLogin(login);
+    auth::validatePassword(password);
+    const auto normalized_phone = normalizePhone(phone);
+    if (name.empty() || address.empty())
+        throw std::invalid_argument("Данные клиента не должны быть пустыми");
+    Client existing;
+    if (repository_.findClientByPhone(normalized_phone, existing))
+        throw std::invalid_argument("Этот телефон уже зарегистрирован. Войдите в существующий аккаунт");
+    ClientCredentials credentials;
+    if (repository_.findCredentials(normalized_login, credentials))
+        throw std::invalid_argument("Этот логин уже занят");
+    Coordinates coordinates;
+    if (known_coordinates) coordinates = *known_coordinates;
+    else if (!geocoder_.geocode(address, coordinates))
+        throw std::runtime_error("Не удалось определить координаты адреса");
+    credentials = {0, normalized_login, auth::hashPassword(password)};
+    return repository_.addClientWithCredentials(
+        Client(0, name, normalized_phone, address, coordinates), credentials);
+}
+
+bool LogisticService::authenticate(const std::string& login, const std::string& password,
+                                    Client& client) const {
+    client = Client{};
+    std::string normalized;
+    try { normalized = auth::normalizeLogin(login); }
+    catch (const std::invalid_argument&) { return false; }
+    ClientCredentials credentials;
+    const bool found = repository_.findCredentials(normalized, credentials);
+    const bool matches = auth::verifyPassword(password, credentials.password_hash);
+    return found && matches && repository_.findClient(credentials.client_id, client);
 }
 
 Courier LogisticService::reserveCourier(Transport transport)
@@ -101,7 +218,7 @@ WarehouseItem LogisticService::registerWarehouseItem(int client_id, const std::s
     WarehouseItem item;
     item.client_id = client_id;
     item.tracking_number = normalized;
-    item.weight_kg = std::uniform_int_distribution<int>(1, 10)(random);
+    item.weight_kg = std::uniform_int_distribution<int>(2, 50)(random);
     item.registered_at = std::time(nullptr);
     item.arrives_at = item.registered_at + warehouse_route_hours * 3600 / warehouse_time_scale;
     item.id = repository_.addWarehouseItem(item);
@@ -109,16 +226,16 @@ WarehouseItem LogisticService::registerWarehouseItem(int client_id, const std::s
 }
 
 int LogisticService::createShipment(int client_id, const std::vector<int>& item_ids,
-    const std::string& destination, const Coordinates* coordinates) {
+    const std::string& destination, const Coordinates* coordinates, DeliveryTariff tariff) {
     Order order;
-    if (!createOrderInternal(client_id, 0, order, destination, coordinates, &item_ids))
+    if (!createOrderInternal(client_id, 0, order, destination, coordinates, &item_ids, tariff))
         throw std::invalid_argument("Клиент не найден");
     return order.Get_id();
 }
 
 bool LogisticService::createOrderInternal(int client_id, double weight_kg, Order& created_order,
     const std::string& destination, const Coordinates* known_coordinates,
-    const std::vector<int>* item_ids)
+    const std::vector<int>* item_ids, DeliveryTariff tariff)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     Client client;
@@ -140,7 +257,16 @@ bool LogisticService::createOrderInternal(int client_id, double weight_kg, Order
         }
     }
 
-    const Transport transport = selectTransport(weight_kg);
+    Transport transport = selectTransport(weight_kg);
+    if (item_ids && tariff == DeliveryTariff::Economy) {
+        if (weight_kg > truck_capacity_kg)
+            throw std::invalid_argument("Вес груза превышает грузоподъемность транспорта");
+        transport = Transport::Truck;
+    } else if (item_ids && tariff == DeliveryTariff::Express) {
+        if (weight_kg > car_capacity_kg)
+            throw std::invalid_argument("Экспресс доступен для посылок до 20 кг");
+        transport = Transport::Car;
+    }
     Coordinates destination_coords = client.Get_coords();
     if (!destination.empty()) {
         if (known_coordinates)
@@ -158,7 +284,10 @@ bool LogisticService::createOrderInternal(int client_id, double weight_kg, Order
 
     Order order(0, client_id, courier.Get_id(), weight_kg, transport,
                 OrderStatus::Assigned, std::time(nullptr), route,
-                destination.empty() ? client.Get_address() : destination);
+                destination.empty() ? client.Get_address() : destination,
+                item_ids ? tariff : DeliveryTariff::Standard,
+                deliveryPriceUsd(weight_kg, route.distance_m / 1000.0,
+                                 item_ids ? tariff : DeliveryTariff::Standard));
     try
     {
         order.Set_id(item_ids ? repository_.addShipment(order, *item_ids) : repository_.addOrder(order));
@@ -270,8 +399,11 @@ bool SimulationEngine::running() const
 
 std::chrono::milliseconds SimulationEngine::deliveryDelay(const Order &order) const
 {
-    const double factor =
-        order.Get_transport() == Transport::Truck ? truck_duration_factor : 1.0;
+    double factor = order.Get_transport() == Transport::Truck ? truck_duration_factor : 1.0;
+    if (order.Get_delivery_tariff() == DeliveryTariff::Economy)
+        factor = 1.5;
+    else if (order.Get_delivery_tariff() == DeliveryTariff::Express)
+        factor = 0.65;
     const double simulated_seconds =
         order.Get_route().duration_s * factor / time_scale_;
     const auto delay = std::chrono::milliseconds(

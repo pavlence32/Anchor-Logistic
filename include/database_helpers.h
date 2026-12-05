@@ -38,6 +38,21 @@ inline const char* TransportToDb(Transport transport) {
     return transport == Transport::Truck ? "Truck" : "Car";
 }
 
+inline const char* DeliveryTariffToDb(DeliveryTariff tariff) {
+    switch (tariff) {
+        case DeliveryTariff::Economy: return "Economy";
+        case DeliveryTariff::Express: return "Express";
+        case DeliveryTariff::Standard: return "Standard";
+    }
+    return "Standard";
+}
+
+inline DeliveryTariff DeliveryTariffFromDb(const std::string& value) {
+    if (value == "Economy") return DeliveryTariff::Economy;
+    if (value == "Express") return DeliveryTariff::Express;
+    return DeliveryTariff::Standard;
+}
+
 class StatementGuard {
 public:
     explicit StatementGuard(sqlite3_stmt* stmt) : stmt_(stmt) {}

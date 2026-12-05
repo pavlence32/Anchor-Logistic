@@ -10,6 +10,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <utility>
+#include <openssl/crypto.h>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -151,6 +152,30 @@ void drawLogo(ImDrawList* draw, const ImVec2& position, float size, ImFont* font
 
 const char* shortTransport(Transport transport) {
     return transport == Transport::Truck ? "Грузовой" : "Легковой";
+}
+
+const char* tariffLabel(DeliveryTariff tariff) {
+    switch (tariff) {
+        case DeliveryTariff::Economy: return "Эконом";
+        case DeliveryTariff::Express: return "Экспресс";
+        case DeliveryTariff::Standard: return "Стандарт";
+    }
+    return "Стандарт";
+}
+
+const char* tariffDescription(DeliveryTariff tariff) {
+    switch (tariff) {
+        case DeliveryTariff::Economy: return "дешевле, дольше";
+        case DeliveryTariff::Express: return "приоритетная доставка";
+        case DeliveryTariff::Standard: return "баланс цены и срока";
+    }
+    return "баланс цены и срока";
+}
+
+std::string formatMoney(double amount) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.2f", amount);
+    return buffer;
 }
 
 struct StatusVisual {
@@ -406,7 +431,19 @@ bool ImGuiApp::loadFonts() {
     });
     if (mono.empty()) mono = regular;
 
-    const ImWchar* ranges = io.Fonts->GetGlyphRangesCyrillic();
+    // Cyrillic по умолчанию не включает ł, ĺ, ś и другие буквы местных
+    // названий. Без этих диапазонов ImGui рисует вместо них символ '?'.
+    static const ImWchar ranges[] = {
+        0x0020, 0x024F, // Латиница, Latin Extended-A/B
+        0x0300, 0x052F, // Диакритика, греческий и кириллица
+        0x1E00, 0x1EFF, // Latin Extended Additional
+        0x2000, 0x206F, // Пунктуация (включая длинное тире)
+        0x20A0, 0x20CF, // Валюты
+        0x2116, 0x2116, // №
+        0x2DE0, 0x2DFF, // Cyrillic Extended-A
+        0xA640, 0xA69F, // Cyrillic Extended-B
+        0
+    };
     const auto addFont = [&](const std::string& path, float size, ImFont** out) {
         ImFontConfig config;
         config.OversampleH = 2;
@@ -458,7 +495,17 @@ void ImGuiApp::refreshOrdersCache(bool force) {
 
 void ImGuiApp::attemptLogin() {
     Client client;
-    if (logistics_.findClient(client_id_input_, client)) {
+    bool authenticated = false;
+    try {
+        authenticated = logistics_.authenticate(login_input_, password_input_, client);
+    } catch (const std::exception&) {
+        OPENSSL_cleanse(password_input_, sizeof(password_input_));
+        client_status_message_ = "Не удалось выполнить вход. Попробуйте ещё раз.";
+        client_status_is_error_ = true;
+        return;
+    }
+    OPENSSL_cleanse(password_input_, sizeof(password_input_));
+    if (authenticated) {
         active_client_id_ = client.Get_id();
         active_client_name_ = client.Get_name();
         active_client_phone_ = client.Get_phone();
@@ -473,7 +520,7 @@ void ImGuiApp::attemptLogin() {
         active_client_phone_.clear();
         active_client_info_.clear();
         client_status_message_ =
-            "Клиент с таким ID не найден. Создайте новый аккаунт.";
+            "Неверный логин или пароль.";
         client_status_is_error_ = true;
         refreshOrdersCache(true);
     }
@@ -486,7 +533,10 @@ void ImGuiApp::logoutClient() {
     active_client_info_.clear();
     client_status_message_.clear();
     order_status_message_.clear();
-    client_id_input_ = 0;
+    login_input_[0] = '\0';
+    OPENSSL_cleanse(password_input_, sizeof(password_input_));
+    OPENSSL_cleanse(reg_password_, sizeof(reg_password_));
+    OPENSSL_cleanse(reg_password_confirmation_, sizeof(reg_password_confirmation_));
     cancel_order_id_input_ = 0;
     order_weight_kg_ = 0.0;
     selected_item_ids_.clear();
@@ -494,10 +544,18 @@ void ImGuiApp::logoutClient() {
     warehouse_message_is_error_ = false;
     tracking_input_[0] = '\0';
     use_account_address_ = true;
+    selected_delivery_tariff_ = DeliveryTariff::Standard;
     delivery_address_.text[0] = '\0';
     delivery_address_.query.clear();
     delivery_address_.selected.reset();
+    delivery_address_.pending_selection.reset();
     delivery_address_.suggestions.clear();
+    ++delivery_address_.selection_revision;
+    delivery_address_.needs_localization = false;
+    delivery_address_.localization_error.clear();
+    ++reg_address_.selection_revision;
+    reg_address_.needs_localization = false;
+    reg_address_.localization_error.clear();
     if (!delivery_address_.pending.valid()) delivery_address_.requested_query.clear();
     delivery_address_.open = false;
     delivery_address_.popup_requested = false;
@@ -519,6 +577,9 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input, bool e
     if (applying_selection) {
         input.selected = std::move(input.pending_selection);
         input.pending_selection.reset();
+        ++input.selection_revision;
+        input.needs_localization = input.selected->osm_id > 0 && !input.selected->osm_type.empty();
+        input.localization_error.clear();
         std::snprintf(input.text, sizeof(input.text), "%s", input.selected->label.c_str());
         input.query = input.selected->label;
         input.error.clear();
@@ -530,11 +591,16 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input, bool e
         input.query = text;
         input.changed_at = now;
         input.selected.reset();
+        ++input.selection_revision;
+        input.needs_localization = false;
+        input.localization_error.clear();
         input.error.clear();
         if (!input.pending.valid()) input.requested_query.clear();
         input.open = true;
         input.suggestions.erase(std::remove_if(input.suggestions.begin(), input.suggestions.end(),
-            [&](const AddressSuggestion& item) { return !AddressSuggestions::matches(text, item.label); }),
+            [&](const AddressSuggestion& item) {
+                return !AddressSuggestions::matches(text, item.label + " " + item.detail);
+            }),
             input.suggestions.end());
     }
 
@@ -552,6 +618,42 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input, bool e
             if (input.requested_query == input.query)
                 input.error = "Подсказки недоступны. Введите адрес вручную.";
         }
+    }
+
+    if (input.localization.valid() &&
+        input.localization.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+        AddressSearchResult result;
+        try { result = input.localization.get(); }
+        catch (const std::exception&) {
+            result.error = "Не удалось получить русское название. Оставлен исходный адрес.";
+        }
+        // Результат старого выбора не должен перезаписать ручное редактирование
+        // или более поздний выбор (в том числе с той же подписью).
+        if (input.selected && input.localization_revision == input.selection_revision) {
+            if (!result.addresses.empty() && result.addresses.front().label.size() < sizeof(input.text)) {
+                input.selected = std::move(result.addresses.front());
+                std::snprintf(input.text, sizeof(input.text), "%s", input.selected->label.c_str());
+                input.query = input.selected->label;
+            } else {
+                input.localization_error = result.error.empty()
+                    ? "Русское название недоступно. Оставлен исходный адрес." : result.error;
+            }
+        }
+    }
+    if (input.needs_localization && input.selected && !input.localization.valid()) {
+        input.needs_localization = false;
+        input.localization_revision = input.selection_revision;
+        input.localization = std::async(std::launch::async,
+            [source = *input.selected] { return AddressSuggestions::localizeRussian(source); });
+    }
+    if (input.localizing()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+        ImGui::TextWrapped("Получаем адрес на русском языке...");
+        ImGui::PopStyleColor();
+    } else if (!input.localization_error.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+        ImGui::TextWrapped("%s", input.localization_error.c_str());
+        ImGui::PopStyleColor();
     }
 
     const auto characters = std::count_if(text.begin(), text.end(),
@@ -601,10 +703,14 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input, bool e
                 "Адреса не найдены. Уточните город, улицу и номер дома.",
                 nullptr, false, inner_width).y;
         }
-        for (const AddressSuggestion& suggestion : input.suggestions)
+        for (const AddressSuggestion& suggestion : input.suggestions) {
             content_height += ImGui::CalcTextSize(suggestion.label.c_str(), nullptr,
                                                   false, inner_width).y +
                               style.ItemSpacing.y;
+            if (!suggestion.detail.empty())
+                content_height += 2.0f + ImGui::CalcTextSize(suggestion.detail.c_str(), nullptr,
+                                                      false, inner_width).y;
+        }
         const float below = std::max(0.0f, viewport->WorkPos.y + viewport->WorkSize.y - field_max.y - 12.0f);
         const float above = std::max(0.0f, field_min.y - viewport->WorkPos.y - 12.0f);
         const bool open_above = below < std::min(content_height, 240.0f) && above > below;
@@ -659,14 +765,23 @@ void ImGuiApp::renderAddressInput(const char* label, AddressInput& input, bool e
                     const bool fits = suggestion.label.size() < sizeof(input.text);
                     ImGui::BeginDisabled(!fits);
                     const float wrap_width = ImGui::GetContentRegionAvail().x;
-                    const float height = ImGui::CalcTextSize(
+                    float height = ImGui::CalcTextSize(
                         suggestion.label.c_str(), nullptr, false, wrap_width).y;
+                    if (!suggestion.detail.empty())
+                        height += 2.0f + ImGui::CalcTextSize(
+                            suggestion.detail.c_str(), nullptr, false, wrap_width).y;
                     const ImVec2 position = ImGui::GetCursorPos();
                     const bool chosen =
                         ImGui::Selectable("##address", false, 0, ImVec2(0.0f, height));
                     const ImVec2 next_position = ImGui::GetCursorPos();
                     ImGui::SetCursorPos(position);
                     ImGui::TextWrapped("%s", suggestion.label.c_str());
+                    if (!suggestion.detail.empty()) {
+                        ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + 2.0f);
+                        ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+                        ImGui::TextWrapped("%s", suggestion.detail.c_str());
+                        ImGui::PopStyleColor();
+                    }
                     ImGui::SetCursorPos(next_position);
                     ImGui::EndDisabled();
                     ImGui::PopID();
@@ -729,10 +844,9 @@ void ImGuiApp::renderAuthScreen() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(34.0f, 30.0f));
 
     ImGui::Begin("##AuthWindow", nullptr,
-                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-                      ImGuiWindowFlags_AlwaysAutoResize |
-                     ImGuiWindowFlags_NoSavedSettings);
+                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
 
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 logo_position = ImGui::GetCursorScreenPos();
@@ -772,26 +886,25 @@ void ImGuiApp::renderLoginForm() {
     popFont(small_font_);
     ImGui::PopStyleColor();
 
-    fieldLabel("ID клиента");
+    fieldLabel("Логин");
     ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputInt("##LoginId", &client_id_input_, 0, 0);
+    ImGui::InputText("##Login", login_input_, sizeof(login_input_));
+    fieldLabel("Пароль");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const bool submit = ImGui::InputText("##Password", password_input_, sizeof(password_input_),
+        ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::Dummy(ImVec2(0.0f, 2.0f));
 
-    if (accentButton("Войти в кабинет", ImVec2(-FLT_MIN, 44.0f))) {
+    if (accentButton("Войти в кабинет", ImVec2(-FLT_MIN, 44.0f)) || submit) {
         attemptLogin();
     }
     if (ghostButton("У меня нет аккаунта", ImVec2(-FLT_MIN, 40.0f))) {
         registration_mode_ = true;
+        OPENSSL_cleanse(password_input_, sizeof(password_input_));
         client_status_message_.clear();
         client_status_is_error_ = false;
     }
 
-    ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kFaint));
-    ImGui::TextWrapped(
-        "ID выдаётся один раз при регистрации. Сохраните его, чтобы "
-        "входить в личный кабинет.");
-    ImGui::PopStyleColor();
 }
 
 void ImGuiApp::renderRegistrationForm() {
@@ -825,9 +938,8 @@ void ImGuiApp::renderRegistrationForm() {
         renderAlert("Этот телефон уже зарегистрирован. Ваш ID: " +
                     std::to_string(reg_existing_client_id_), false);
         if (accentButton("Перейти ко входу", ImVec2(-FLT_MIN, 44.0f))) {
-            client_id_input_ = reg_existing_client_id_;
             registration_mode_ = false;
-            client_status_message_ = "Аккаунт найден. Нажмите «Войти в кабинет».";
+            client_status_message_ = "Аккаунт найден. Войдите по логину и паролю.";
             client_status_is_error_ = false;
         }
         if (ghostButton("Назад ко входу", ImVec2(-FLT_MIN, 40.0f))) {
@@ -839,13 +951,28 @@ void ImGuiApp::renderRegistrationForm() {
 
     renderAddressInput("Адрес проживания", reg_address_, true);
 
+    fieldLabel("Логин (3–32: латиница, цифры, . - _)");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputText("##RegLogin", reg_login_, sizeof(reg_login_));
+    fieldLabel("Пароль (8–128 байт)");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputText("##RegPassword", reg_password_, sizeof(reg_password_), ImGuiInputTextFlags_Password);
+    fieldLabel("Повторите пароль");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputText("##RegPasswordConfirmation", reg_password_confirmation_,
+        sizeof(reg_password_confirmation_), ImGuiInputTextFlags_Password);
+
     ImGui::Dummy(ImVec2(0.0f, 2.0f));
+    ImGui::BeginDisabled(reg_address_.localizing() || reg_address_.pending_selection.has_value());
     if (accentButton("Зарегистрироваться", ImVec2(-FLT_MIN, 44.0f))) {
         try {
-            const int new_id = logistics_.registerClient(
-                reg_name_, reg_phone_, reg_address_.text,
+            if (std::string(reg_password_) != reg_password_confirmation_)
+                throw std::invalid_argument("Пароли не совпадают");
+            const int new_id = logistics_.registerAccount(
+                reg_name_, reg_phone_, reg_address_.text, reg_login_, reg_password_,
                 reg_address_.selected ? &reg_address_.selected->coordinates : nullptr);
-            client_id_input_ = new_id;
+            std::snprintf(login_input_, sizeof(login_input_), "%s", reg_login_);
+            reg_login_[0] = '\0';
             active_client_id_ = 0;
             active_client_name_.clear();
             active_client_phone_.clear();
@@ -862,19 +989,17 @@ void ImGuiApp::renderRegistrationForm() {
             reg_phone_[0] = '\0';
             reg_address_.text[0] = '\0';
             reg_address_.selected.reset();
+            ++reg_address_.selection_revision;
+            reg_address_.needs_localization = false;
+            reg_address_.localization_error.clear();
             reg_address_.pending_selection.reset();
             reg_address_.open = false;
             reg_address_.popup_requested = false;
             client_status_message_ =
                 "Ваш ID: " + std::to_string(new_id) +
-                ". Сохраните его для следующего входа. Теперь нажмите «Войти».";
+                ". Аккаунт создан. Для входа введите свой пароль.";
             client_status_is_error_ = false;
             refreshOrdersCache(true);
-        } catch (const ClientAlreadyRegistered& e) {
-            client_id_input_ = e.clientId();
-            registration_mode_ = false;
-            client_status_message_ = std::string(e.what()) + ". Нажмите «Войти».";
-            client_status_is_error_ = false;
         } catch (const std::invalid_argument& e) {
             client_status_message_ = std::string("Ошибка ввода: ") + e.what();
             client_status_is_error_ = true;
@@ -882,9 +1007,14 @@ void ImGuiApp::renderRegistrationForm() {
             client_status_message_ = std::string("Ошибка регистрации: ") + e.what();
             client_status_is_error_ = true;
         }
+        OPENSSL_cleanse(reg_password_, sizeof(reg_password_));
+        OPENSSL_cleanse(reg_password_confirmation_, sizeof(reg_password_confirmation_));
     }
+    ImGui::EndDisabled();
     if (ghostButton("Назад ко входу", ImVec2(-FLT_MIN, 40.0f))) {
         registration_mode_ = false;
+        OPENSSL_cleanse(reg_password_, sizeof(reg_password_));
+        OPENSSL_cleanse(reg_password_confirmation_, sizeof(reg_password_confirmation_));
         client_status_message_.clear();
         client_status_is_error_ = false;
     }
@@ -1270,6 +1400,11 @@ void ImGuiApp::renderOrderCard(const Order& order,
     ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
     ImGui::Text("| %s", shortTransport(order.Get_transport()));
     ImGui::PopStyleColor();
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+    ImGui::Text("| %s | %.2f USD", tariffLabel(order.Get_delivery_tariff()),
+                order.Get_delivery_price_usd());
+    ImGui::PopStyleColor();
 
     const std::string& destination = order.Get_destination_address();
     ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
@@ -1462,8 +1597,102 @@ void ImGuiApp::renderShipmentPage() {
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
 
+    DeliveryQuote selected_quote;
+    if (!selected_item_ids_.empty()) {
     ImGui::Spacing();
-    ImGui::BeginDisabled(selected_item_ids_.empty());
+    Client quote_client;
+    Coordinates quote_destination;
+    const bool has_quote_client = logistics_.findClient(active_client_id_, quote_client);
+    if (has_quote_client) quote_destination = quote_client.Get_coords();
+    if (!use_account_address_ && delivery_address_.selected)
+        quote_destination = delivery_address_.selected->coordinates;
+    const auto quote_time = std::chrono::steady_clock::now();
+    if (has_quote_client && (quoted_weight_kg_ != order_weight_kg_ ||
+        quoted_longitude_ != quote_destination.longitude ||
+        quoted_latitude_ != quote_destination.latitude ||
+        quote_time - quotes_refreshed_at_ >= std::chrono::seconds(1))) {
+        const DeliveryTariff tariffs[] = {
+            DeliveryTariff::Economy, DeliveryTariff::Standard, DeliveryTariff::Express
+        };
+        for (std::size_t i = 0; i < delivery_quotes_.size(); ++i)
+            delivery_quotes_[i] = logistics_.quoteDelivery(
+                order_weight_kg_, quote_destination, tariffs[i]);
+        quoted_weight_kg_ = order_weight_kg_;
+        quoted_longitude_ = quote_destination.longitude;
+        quoted_latitude_ = quote_destination.latitude;
+        quotes_refreshed_at_ = quote_time;
+    } else if (!has_quote_client) {
+        for (std::size_t i = 0; i < delivery_quotes_.size(); ++i)
+            delivery_quotes_[i] = DeliveryQuote{static_cast<DeliveryTariff>(i),
+                Transport::Car, 0.0, 0, false, "Не удалось определить адрес"};
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, colorOf(kSurfaceAlt));
+    ImGui::PushStyleColor(ImGuiCol_Border, colorOf(kBorderSoft));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 16.0f));
+    ImGui::BeginChild("##ShipmentTariffs", ImVec2(0.0f, 0.0f),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    pushFont(heading_font_);
+    ImGui::TextUnformatted("3. Способ доставки");
+    popFont(heading_font_);
+    ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+    ImGui::TextWrapped("Цена и срок ориентировочные: маршрут оценивается по адресу и весу.");
+    if (!use_account_address_ && !delivery_address_.selected)
+        ImGui::TextWrapped("Выберите адрес из подсказок, чтобы обновить оценку для него.");
+    ImGui::PopStyleColor();
+
+    const DeliveryTariff tariffs[] = {
+        DeliveryTariff::Economy, DeliveryTariff::Standard, DeliveryTariff::Express
+    };
+    for (std::size_t i = 0; i < 3; ++i) {
+        const DeliveryTariff tariff = tariffs[i];
+        const DeliveryQuote& quote = delivery_quotes_[i];
+        ImGui::PushID(static_cast<int>(tariff));
+        ImGui::BeginDisabled(!quote.available);
+        const ImVec2 card_min = ImGui::GetCursorScreenPos();
+        const float card_width = ImGui::GetContentRegionAvail().x;
+        const float card_height = quote.available ? 78.0f : 60.0f;
+        const bool selected = selected_delivery_tariff_ == tariff;
+        if (ImGui::Selectable("##DeliveryOption", selected,
+                              ImGuiSelectableFlags_None,
+                              ImVec2(card_width, card_height)))
+            selected_delivery_tariff_ = tariff;
+
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const ImVec2 card_max(card_min.x + card_width, card_min.y + card_height);
+        draw->AddRect(card_min, card_max,
+                      ImGui::GetColorU32(colorOf(selected ? kAccent : kBorderSoft)), 8.0f);
+        const ImU32 title_color = ImGui::GetColorU32(
+            colorOf(quote.available ? kText : kMuted));
+        const ImVec2 text_pos(card_min.x + 12.0f, card_min.y + 8.0f);
+        const float font_size = ImGui::GetFontSize();
+        draw->AddText(text_pos, title_color, tariffLabel(tariff));
+        draw->AddText(ImVec2(text_pos.x + 100.0f, text_pos.y),
+                      ImGui::GetColorU32(colorOf(kMuted)),
+                      tariffDescription(tariff));
+        char details[256];
+        if (quote.available) {
+            std::snprintf(details, sizeof(details),
+                "Транспорт: %s | Цена: %.2f USD | Срок: около %d ч",
+                shortTransport(quote.transport), quote.price_usd, quote.eta_hours);
+        } else {
+            std::snprintf(details, sizeof(details), "%s", quote.unavailable_reason.c_str());
+        }
+        draw->AddText(ImVec2(text_pos.x, text_pos.y + font_size + 10.0f),
+                      ImGui::GetColorU32(colorOf(quote.available ? kMuted : kFaint)), details);
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        ImGui::Spacing();
+    }
+    selected_quote = delivery_quotes_[static_cast<std::size_t>(selected_delivery_tariff_)];
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+    }
+
+    ImGui::Spacing();
+    ImGui::BeginDisabled(selected_item_ids_.empty() || !selected_quote.available || (!use_account_address_ &&
+        (delivery_address_.localizing() || delivery_address_.pending_selection.has_value())));
     if (accentButton("Отправить посылку", ImVec2(-FLT_MIN, 46.0f))) {
         try {
             if (!use_account_address_ && delivery_address_.text[0] == '\0')
@@ -1472,15 +1701,21 @@ void ImGuiApp::renderShipmentPage() {
                 logistics_.createShipment(active_client_id_, selected_item_ids_,
                     use_account_address_ ? "" : delivery_address_.text,
                     !use_account_address_ && delivery_address_.selected
-                        ? &delivery_address_.selected->coordinates : nullptr);
+                        ? &delivery_address_.selected->coordinates : nullptr,
+                    selected_delivery_tariff_);
 
             if (simulation_ != nullptr) {
                 simulation_->enqueue(order_id);
             }
 
             cancel_order_id_input_ = order_id;
-            order_status_message_ =
-                "Заказ создан, ID: " + std::to_string(order_id);
+            Order created_order;
+            order_status_message_ = "Заказ создан, ID: " + std::to_string(order_id);
+            if (repo_.findOrder(order_id, created_order)) {
+                order_status_message_ += ". Тариф «" + std::string(tariffLabel(
+                    created_order.Get_delivery_tariff())) + "», " +
+                    formatMoney(created_order.Get_delivery_price_usd()) + " USD.";
+            }
             order_status_is_error_ = false;
             pushStatusLog("Создан заказ #" + std::to_string(order_id));
             refreshOrdersCache(true);
@@ -1582,7 +1817,9 @@ void ImGuiApp::renderWarehousePage() {
             warehouse_message_is_error_ = true;
         }
     }
-    ImGui::TextColored(colorOf(kMuted), "Учебный трек: AL + 9 цифр + BY");
+    ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+    ImGui::TextUnformatted("Учебный трек: AL + 9 цифр + BY, например AL123456789BY.");
+    ImGui::PopStyleColor();
 
     ImGui::EndChild();
     ImGui::PopStyleVar();

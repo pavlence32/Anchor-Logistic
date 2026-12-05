@@ -83,6 +83,12 @@ bool Database::CreateTables() {
             latitude  REAL NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS client_credentials (
+            client_id INTEGER PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE,
+            login TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS vehicles (
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
             type         TEXT NOT NULL CHECK (type IN ('Car', 'Truck')),
@@ -114,6 +120,9 @@ bool Database::CreateTables() {
                 )
             ),
             created_at   INTEGER NOT NULL,
+            delivery_tariff TEXT NOT NULL DEFAULT 'Standard'
+                CHECK (delivery_tariff IN ('Economy', 'Standard', 'Express')),
+            delivery_price REAL NOT NULL DEFAULT 0 CHECK (delivery_price >= 0),
 
             FOREIGN KEY (client_id)
                 REFERENCES clients(id)
@@ -167,7 +176,7 @@ bool Database::CreateTables() {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
             tracking_number TEXT NOT NULL UNIQUE,
-            weight_kg INTEGER NOT NULL CHECK (weight_kg BETWEEN 1 AND 10),
+            weight_kg INTEGER NOT NULL CHECK (weight_kg BETWEEN 1 AND 50),
             registered_at INTEGER NOT NULL,
             arrives_at INTEGER NOT NULL,
             order_id INTEGER REFERENCES orders(id)
@@ -177,8 +186,10 @@ bool Database::CreateTables() {
 
     if (!Execute(schema)) return false;
 
-    // Совместимость с базами, созданными до добавления адреса получателя.
+    // Миграция баз, созданных до сохранения адреса и выбранного тарифа.
     bool has_destination = false;
+    bool has_tariff = false;
+    bool has_price = false;
     {
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(db_, "PRAGMA table_info(orders);", -1, &stmt, nullptr) != SQLITE_OK)
@@ -187,12 +198,61 @@ bool Database::CreateTables() {
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             if (db_internal::ColumnText(stmt, 1) == "destination_address")
                 has_destination = true;
+            else if (db_internal::ColumnText(stmt, 1) == "delivery_tariff")
+                has_tariff = true;
+            else if (db_internal::ColumnText(stmt, 1) == "delivery_price")
+                has_price = true;
         }
     }
-    return has_destination || Execute(
+    if (!has_destination && !Execute(
         "ALTER TABLE orders ADD COLUMN destination_address TEXT NOT NULL DEFAULT '';"
         "UPDATE orders SET destination_address = COALESCE("
-        "(SELECT address FROM clients WHERE clients.id = orders.client_id), '');");
+        "(SELECT address FROM clients WHERE clients.id = orders.client_id), '');")) return false;
+    if (!has_tariff && !Execute(
+        "ALTER TABLE orders ADD COLUMN delivery_tariff TEXT NOT NULL DEFAULT 'Standard';")) return false;
+    if (!has_price && !Execute(
+        "ALTER TABLE orders ADD COLUMN delivery_price REAL NOT NULL DEFAULT 0;")) return false;
+
+    // У старых баз ограничение веса склада было 1–10 кг. Пересоздаём таблицу,
+    // сохраняя существующие товары и связи с заказами.
+    bool old_warehouse_weight_limit = false;
+    {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_,
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'warehouse_items';",
+            -1, &stmt, nullptr) != SQLITE_OK) return false;
+        db_internal::StatementGuard guard(stmt);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const std::string sql = db_internal::ColumnText(stmt, 0);
+            old_warehouse_weight_limit = sql.find("BETWEEN 1 AND 10") != std::string::npos;
+        }
+    }
+    if (old_warehouse_weight_limit) {
+        if (!Execute("BEGIN IMMEDIATE;")) return false;
+        const bool migrated = Execute(
+            "CREATE TABLE warehouse_items_new ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,"
+            "tracking_number TEXT NOT NULL UNIQUE,"
+            "weight_kg INTEGER NOT NULL CHECK (weight_kg BETWEEN 1 AND 50),"
+            "registered_at INTEGER NOT NULL,"
+            "arrives_at INTEGER NOT NULL,"
+            "order_id INTEGER REFERENCES orders(id));"
+            "INSERT INTO warehouse_items_new SELECT id, client_id, tracking_number, weight_kg, "
+            "registered_at, arrives_at, order_id FROM warehouse_items;"
+            "DROP TABLE warehouse_items;"
+            "ALTER TABLE warehouse_items_new RENAME TO warehouse_items;"
+            "CREATE INDEX IF NOT EXISTS idx_warehouse_client ON warehouse_items(client_id);");
+        if (!migrated) {
+            Execute("ROLLBACK;");
+            return false;
+        }
+        if (!Execute("COMMIT;")) {
+            Execute("ROLLBACK;");
+            return false;
+        }
+    }
+    return true;
 }
 
 OrderStatus Database::StatusFromString(const std::string& value) {

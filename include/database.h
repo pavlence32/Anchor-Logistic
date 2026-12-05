@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "models.h"
+#include "auth.h"
 
 class Database {
 public:
@@ -20,6 +21,10 @@ public:
 
     // Клиенты.
     int AddClient(const Client& client);
+    int AddClientWithCredentials(const Client& client, const ClientCredentials& credentials);
+    std::optional<ClientCredentials> GetCredentials(const std::string& login);
+    // Только первичное назначение для старого аккаунта, не сброс пароля.
+    void InitializeCredentials(int client_id, const std::string& login, const std::string& password);
     std::optional<Client> GetClient(int id);
     std::optional<Client> GetClientByPhone(const std::string& phone);
     std::vector<Client> GetAllClients();
@@ -72,6 +77,7 @@ private:
     bool transactionActive_ = false;
 
     bool CreateTables();
+    void InsertCredentials(int client_id, const ClientCredentials& credentials);
     bool Execute(const std::string& sql);
     bool InsertRoute(int orderId, const RouteResult& route);
 

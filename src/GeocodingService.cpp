@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <map>
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -104,14 +105,23 @@ bool GeocodingService::parseResponse(const std::string &body, Coordinates &out)
 
 void GeocodingService::waitForRateLimit()
 {
-    std::unique_lock<std::mutex> lock(request_mutex_);
-    if (last_request_ != std::chrono::steady_clock::time_point{})
+    waitForRequestSlot(base_url_, min_interval_);
+}
+
+void GeocodingService::waitForRequestSlot(const std::string& base_url,
+                                         std::chrono::milliseconds min_interval)
+{
+    static std::mutex mutex;
+    static std::map<std::string, std::chrono::steady_clock::time_point> requests;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto& last_request = requests[base_url];
+    if (last_request != std::chrono::steady_clock::time_point{})
     {
-        const auto elapsed = std::chrono::steady_clock::now() - last_request_;
-        if (elapsed < min_interval_)
-            std::this_thread::sleep_for(min_interval_ - elapsed);
+        const auto elapsed = std::chrono::steady_clock::now() - last_request;
+        if (elapsed < min_interval)
+            std::this_thread::sleep_for(min_interval - elapsed);
     }
-    last_request_ = std::chrono::steady_clock::now();
+    last_request = std::chrono::steady_clock::now();
 }
 
 bool GeocodingService::geocode(const std::string &address, Coordinates &out)
@@ -128,7 +138,7 @@ bool GeocodingService::geocode(const std::string &address, Coordinates &out)
 
     const std::string path =
         "/search?q=" + urlEncode(address) +
-        "&format=json&limit=1&accept-language=en";
+        "&format=json&limit=1&accept-language=ru";
 
     httplib::Client client(base_url_);
     client.set_connection_timeout(timeout_seconds_, 0);
@@ -136,7 +146,7 @@ bool GeocodingService::geocode(const std::string &address, Coordinates &out)
 
     const httplib::Result result =
         client.Get(path, {{"User-Agent", user_agent_},
-                          {"Accept", "application/json"}, {"Accept-Language", "en"}});
+                          {"Accept", "application/json"}, {"Accept-Language", "ru"}});
     if (!result)
     {
         last_error_ = "Не удалось подключиться к Nominatim: " +

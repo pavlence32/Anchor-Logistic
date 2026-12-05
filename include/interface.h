@@ -3,6 +3,7 @@
 #include <vector>
 #include "events.h"   
 #include "models.h"    
+#include "auth.h"
 
 class IGeocoder
 {
@@ -24,6 +25,9 @@ public:
                           const std::string &address, Coordinates coords) = 0;
     virtual bool findClient(int id, Client &out) = 0;
     virtual bool findClientByPhone(const std::string &phone, Client &out) = 0;
+    virtual int addClientWithCredentials(const Client& client,
+                                        const ClientCredentials& credentials) = 0;
+    virtual bool findCredentials(const std::string& login, ClientCredentials& out) = 0;
     virtual std::vector<Courier> getCouriers() = 0;
     virtual void setCourierAvailable(int courier_id, bool value) = 0;
     virtual int addOrder(const Order &order) = 0;

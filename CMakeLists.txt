@@ -68,6 +68,8 @@ else()
 endif()
 
 add_library(anchor_core STATIC
+    src/auth.cpp
+    src/database_auth.cpp
     src/database.cpp
     src/database_clients.cpp
     src/database_couriers.cpp
@@ -152,6 +154,7 @@ if(BUILD_TESTING)
         include(Catch)
 
         add_executable(anchor_tests
+            test/test_auth.cpp
             test/test_database.cpp
             test/test_service.cpp
             test/test_simulation.cpp

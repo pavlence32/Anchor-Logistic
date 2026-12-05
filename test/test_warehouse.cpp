@@ -14,17 +14,17 @@ WarehouseItem arrived(int client_id, std::string track, int weight) {
 }
 }
 
-TEST_CASE_METHOD(Fixture, "Трек получает вес 1–10 кг и ускорение только до склада", "[warehouse]") {
+TEST_CASE_METHOD(Fixture, "Трек получает вес 2–50 кг и ускорение только до склада", "[warehouse]") {
     const auto item = service.registerWarehouseItem(client_id, " al123456789by ");
     CHECK(item.id > 0);
     CHECK(item.tracking_number == "AL123456789BY");
-    CHECK(item.weight_kg >= 1);
-    CHECK(item.weight_kg <= 10);
+    CHECK(item.weight_kg >= 2);
+    CHECK(item.weight_kg <= 50);
     CHECK(item.arrives_at - item.registered_at == 360);
     CHECK_FALSE(item.available(item.registered_at));
     CHECK(item.available(item.arrives_at));
     CHECK(repository.getWarehouseItems(client_id).size() == 1);
-    REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, "AL123456789BY"), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, "al123456789by"), std::invalid_argument);
     REQUIRE_THROWS_AS(service.registerWarehouseItem(999, "X"), std::invalid_argument);
     for (const std::string& track : std::vector<std::string>{"", "  ", "трек", "AA!", std::string(65, 'A')}) {
         REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, track), std::invalid_argument);
@@ -123,7 +123,7 @@ TEST_CASE("Склад SQLite защищает принадлежность ве�
     pending.arrives_at = std::time(nullptr) + 360;
     const int pending_id = db.AddWarehouseItem(pending);
     REQUIRE_THROWS_AS(db.AddWarehouseItem(arrived(other, "A", 1)), std::invalid_argument);
-    REQUIRE_THROWS_AS(db.AddWarehouseItem(arrived(client, "INVALID", 11)), std::runtime_error);
+    REQUIRE_THROWS_AS(db.AddWarehouseItem(arrived(client, "INVALID", 51)), std::runtime_error);
     Order order(0, client, 0, 11, Transport::Car, OrderStatus::Assigned,
                 std::time(nullptr), RouteResult(1000, 600), "Минск");
     REQUIRE_THROWS_AS(db.AddShipment(order, {}), std::invalid_argument);

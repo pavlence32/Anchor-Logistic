@@ -35,6 +35,9 @@ public:
     // Nominatim возвращает порядок "lat, lon", а Coordinates хранит
     // "longitude, latitude", поэтому значения меняются местами.
     static bool parseResponse(const std::string &body, Coordinates &out);
+    // Общий лимит для поиска координат и перевода выбранного OSM-объекта.
+    static void waitForRequestSlot(const std::string& base_url,
+                                  std::chrono::milliseconds min_interval);
 
 private:
     void waitForRateLimit();
@@ -44,7 +47,5 @@ private:
     int timeout_seconds_;
     std::chrono::milliseconds min_interval_;
 
-    std::mutex request_mutex_;
-    std::chrono::steady_clock::time_point last_request_{};
     std::string last_error_;
 };

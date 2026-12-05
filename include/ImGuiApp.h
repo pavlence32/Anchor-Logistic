@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <array>
 #include <functional>
 #include <future>
 #include <optional>
@@ -54,6 +55,15 @@ private:
         std::optional<AddressSuggestion> selected;
         std::optional<AddressSuggestion> pending_selection;
         std::future<AddressSearchResult> pending;
+        std::future<AddressSearchResult> localization;
+        std::string localization_error;
+        unsigned long selection_revision = 0;
+        unsigned long localization_revision = 0;
+        bool needs_localization = false;
+        bool localizing() const {
+            return selected && (needs_localization ||
+                (localization.valid() && localization_revision == selection_revision));
+        }
         std::chrono::steady_clock::time_point changed_at{};
         std::chrono::steady_clock::time_point requested_at{};
         bool open = false;
@@ -106,7 +116,11 @@ private:
     ImFont* small_font_ = nullptr;
     ImFont* mono_font_ = nullptr;
 
-    int client_id_input_ = 1;
+    char login_input_[64]{};
+    char password_input_[256]{};
+    char reg_login_[64]{};
+    char reg_password_[256]{};
+    char reg_password_confirmation_[256]{};
     int active_client_id_ = 0;
     std::string active_client_name_;
     std::string active_client_phone_;
@@ -121,6 +135,12 @@ private:
     AddressInput reg_address_;
     AddressInput delivery_address_;
     bool use_account_address_ = true;
+    DeliveryTariff selected_delivery_tariff_ = DeliveryTariff::Standard;
+    std::array<DeliveryQuote, 3> delivery_quotes_{};
+    double quoted_weight_kg_ = -1.0;
+    double quoted_longitude_ = 0.0;
+    double quoted_latitude_ = 0.0;
+    std::chrono::steady_clock::time_point quotes_refreshed_at_{};
     std::string client_status_message_;
     bool client_status_is_error_ = false;
 

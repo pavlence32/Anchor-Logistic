@@ -10,6 +10,12 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <conio.h>
+#else
+#include <termios.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -29,6 +35,17 @@ public:
         if (!found.has_value()) {
             return false;
         }
+        out = *found;
+        return true;
+    }
+
+    int addClientWithCredentials(const Client& client, const ClientCredentials& credentials) override {
+        return db_.AddClientWithCredentials(client, credentials);
+    }
+
+    bool findCredentials(const std::string& login, ClientCredentials& out) override {
+        const auto found = db_.GetCredentials(login);
+        if (!found) return false;
         out = *found;
         return true;
     }
@@ -95,13 +112,71 @@ private:
     Database& db_;
 };
 
+std::string readPassword(const char* prompt) {
+    std::cout << prompt << std::flush;
+    std::string password;
+#ifdef _WIN32
+    for (int c; (c = _getch()) != '\r';) {
+        if (c == 3 || c == EOF) throw std::runtime_error("Ввод отменён");
+        if (c == '\b') { if (!password.empty()) password.pop_back(); }
+        else if (c == 0 || c == 224) { _getch(); }
+        else password += static_cast<char>(c);
+    }
+#else
+    termios previous{};
+    const bool terminal = isatty(STDIN_FILENO);
+    if (terminal) {
+        if (tcgetattr(STDIN_FILENO, &previous) != 0)
+            throw std::runtime_error("Не удалось настроить терминал");
+        termios hidden = previous;
+        hidden.c_lflag &= ~ECHO;
+        if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &hidden) != 0)
+            throw std::runtime_error("Не удалось скрыть ввод пароля");
+    }
+    const bool read = static_cast<bool>(std::getline(std::cin, password));
+    if (terminal) tcsetattr(STDIN_FILENO, TCSAFLUSH, &previous);
+    if (!read) throw std::runtime_error("Не удалось прочитать пароль");
+#endif
+    std::cout << '\n';
+    return password;
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc != 1 && (argc != 4 || std::string(argv[1]) != "--init-login")) {
+        std::cerr << "Использование: anchor_logistic [--init-login ID LOGIN]\n";
+        return 1;
+    }
     Database db("logistics.db");
     if (!db.isOpen()) {
         std::cerr << "Не удалось открыть базу данных logistics.db\n";
         return 1;
+    }
+
+    if (argc == 4) {
+        std::string password, confirmation;
+        try {
+            std::size_t end = 0;
+            const int id = std::stoi(argv[2], &end);
+            if (id <= 0 || end != std::string(argv[2]).size())
+                throw std::invalid_argument("Некорректный ID");
+            auth::normalizeLogin(argv[3]);
+            if (!db.GetClient(id)) throw std::invalid_argument("Клиент с таким ID не найден");
+            password = readPassword("Новый пароль: ");
+            confirmation = readPassword("Повторите пароль: ");
+            if (password != confirmation) throw std::invalid_argument("Пароли не совпадают");
+            db.InitializeCredentials(id, argv[3], password);
+            auth::clearPassword(password);
+            auth::clearPassword(confirmation);
+            std::cout << "Логин и пароль назначены. Теперь войдите в приложении.\n";
+            return 0;
+        } catch (const std::exception& e) {
+            auth::clearPassword(password);
+            auth::clearPassword(confirmation);
+            std::cerr << e.what() << '\n';
+            return 1;
+        }
     }
 
     db.SeedInitialData();
