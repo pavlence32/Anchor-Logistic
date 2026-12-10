@@ -149,3 +149,132 @@ TEST_CASE("Склад SQLite защищает принадлежность ве�
     CHECK(db.GetWarehouseItems(client)[0].available());
     CHECK(db.AddShipment(order, {a, b}) > 0);
 }
+
+TEST_CASE_METHOD(Fixture, "Реальные треки интегрируются через провайдер без расхода квоты на AL...BY", "[warehouse][tracking]") {
+    test_support::StubTrackingProvider tracker;
+    service.setTrackingProvider(&tracker);
+    REQUIRE(service.hasRealTracking());
+
+    // Учебный формат AL...BY работает локально и не тратит квоту 17TRACK.
+    const auto sim = service.registerWarehouseItem(client_id, "al123456789by");
+    CHECK_FALSE(sim.is_real_tracking);
+    CHECK(tracker.register_calls == 0);
+    CHECK(tracker.info_calls == 0);
+
+    // Опечатки в учебном формате AL...BY отклоняются до обращения к внешнему API.
+    REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, "AL12345678BY"), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, "SHORT1"), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, "ONLYLETTERSABCDEF"), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, "RR12345-6789BY"), std::invalid_argument);
+    CHECK(tracker.register_calls == 0);
+
+    // Регистрация реального трек-номера (в пути).
+    tracker.info = {"Belpost", "InTransit", "Минск — В пути", false, 7};
+    const auto real_item = service.registerWarehouseItem(client_id, " rr123456789by ");
+    CHECK(real_item.is_real_tracking);
+    CHECK(real_item.tracking_number == "RR123456789BY");
+    CHECK(real_item.carrier == "Belpost");
+    CHECK(real_item.tracking_status == "InTransit");
+    CHECK(real_item.weight_kg == 7);
+    CHECK_FALSE(real_item.available());
+    CHECK(tracker.register_calls == 1);
+    CHECK(tracker.info_calls == 1);
+
+    // Повторное добавление того же трека отклоняется до вызова API (квота защищена).
+    REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, "RR123456789BY"), std::invalid_argument);
+    CHECK(tracker.register_calls == 1);
+
+    // Обновление статуса: посылка ещё в пути -> затем доставлена на склад.
+    tracker.info = {"Belpost", "OutForDelivery", "Минск — Выдано курьеру", false, 8};
+    const auto mid = service.refreshWarehouseItem(client_id, real_item.id);
+    CHECK(mid.tracking_status == "OutForDelivery");
+    CHECK(mid.weight_kg == 8);
+    CHECK_FALSE(mid.available());
+
+    tracker.info = {"Belpost", "Delivered", "Минск — Доставлено на склад", true, 8};
+    CHECK(service.refreshAllWarehouseItems(client_id) == 1);
+    const auto items = repository.getWarehouseItems(client_id);
+    REQUIRE(items.size() == 2);
+    CHECK(items[1].available());
+    CHECK(items[1].tracking_status == "Delivered");
+
+    // Ручное подтверждение прибытия для другого реального трека, когда перевозчик задерживает статус.
+    tracker.info_succeeds = false;
+    const auto pending_real = service.registerWarehouseItem(client_id, "LP00123456789012");
+    CHECK_FALSE(pending_real.available());
+    CHECK(pending_real.tracking_status == "NotFound");
+
+    const auto confirmed = service.confirmWarehouseItemArrival(client_id, pending_real.id);
+    CHECK(confirmed.available());
+    CHECK(confirmed.tracking_status == "Delivered");
+
+    // Сборка отправки из доставленных реальных треков.
+    addCourier("Иван", Transport::Car);
+    const int order_id = service.createShipment(client_id, {real_item.id});
+    CHECK(order_id > 0);
+    REQUIRE_THROWS_AS(service.confirmWarehouseItemArrival(client_id, real_item.id), std::logic_error);
+
+    // Ошибки валидации и провайдера.
+    REQUIRE_THROWS_AS(service.refreshWarehouseItem(client_id, sim.id), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.confirmWarehouseItemArrival(client_id, sim.id), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.refreshWarehouseItem(client_id, 9999), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.confirmWarehouseItemArrival(client_id, 9999), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.refreshWarehouseItem(9999, real_item.id), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.refreshAllWarehouseItems(9999), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.confirmWarehouseItemArrival(9999, pending_real.id), std::invalid_argument);
+    REQUIRE_THROWS_AS(service.refreshWarehouseItem(client_id, pending_real.id), std::runtime_error);
+
+    tracker.register_succeeds = false;
+    REQUIRE_THROWS_AS(service.registerWarehouseItem(client_id, "EE987654321CN"), std::runtime_error);
+
+    tracker.configured = false;
+    CHECK_FALSE(service.hasRealTracking());
+    REQUIRE_THROWS_AS(service.refreshWarehouseItem(client_id, pending_real.id), std::runtime_error);
+    REQUIRE_THROWS_AS(service.refreshAllWarehouseItems(client_id), std::runtime_error);
+}
+
+TEST_CASE("SQLite сохраняет и обновляет поля реального трекинга", "[warehouse][database][tracking]") {
+    Database db(":memory:");
+    const int client = db.AddClient(Client(0, "Павел", "+375291112233", "Минск", Coordinates()));
+    WarehouseItem item;
+    item.client_id = client;
+    item.tracking_number = "RR999888777BY";
+    item.weight_kg = 4;
+    item.registered_at = 1000;
+    item.arrives_at = WarehouseItem::pending_arrival_time;
+    item.is_real_tracking = true;
+    item.carrier = "Belpost";
+    item.tracking_status = "InTransit";
+    item.last_event = "Минск — Сортировка";
+    item.last_synced_at = 1005;
+
+    CHECK_FALSE(db.HasWarehouseTrackingNumber("RR999888777BY"));
+    const int id = db.AddWarehouseItem(item);
+    REQUIRE(id > 0);
+    CHECK(db.HasWarehouseTrackingNumber("RR999888777BY"));
+
+    auto loaded = db.GetWarehouseItems(client);
+    REQUIRE(loaded.size() == 1);
+    CHECK(loaded[0].is_real_tracking);
+    CHECK(loaded[0].carrier == "Belpost");
+    CHECK(loaded[0].tracking_status == "InTransit");
+    CHECK(loaded[0].last_event == "Минск — Сортировка");
+    CHECK(loaded[0].last_synced_at == 1005);
+    CHECK_FALSE(loaded[0].available(2000));
+
+    loaded[0].tracking_status = "Delivered";
+    loaded[0].last_event = "Доставлено на склад";
+    loaded[0].arrives_at = 2000;
+    loaded[0].weight_kg = 6;
+    loaded[0].last_synced_at = 2000;
+    REQUIRE(db.UpdateWarehouseItemTracking(loaded[0]));
+
+    auto updated = db.GetWarehouseItems(client);
+    REQUIRE(updated.size() == 1);
+    CHECK(updated[0].tracking_status == "Delivered");
+    CHECK(updated[0].weight_kg == 6);
+    CHECK(updated[0].available(2000));
+
+    loaded[0].client_id = client + 999;
+    CHECK_FALSE(db.UpdateWarehouseItemTracking(loaded[0]));
+}

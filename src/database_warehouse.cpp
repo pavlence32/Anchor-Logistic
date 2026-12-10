@@ -8,7 +8,9 @@ int Database::AddWarehouseItem(const WarehouseItem& item) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     sqlite3_stmt* stmt = nullptr;
     const char* sql = "INSERT INTO warehouse_items "
-        "(client_id, tracking_number, weight_kg, registered_at, arrives_at) VALUES (?, ?, ?, ?, ?);";
+        "(client_id, tracking_number, weight_kg, registered_at, arrives_at, "
+        "is_real_tracking, carrier, tracking_status, last_event, last_synced_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
         throw std::runtime_error("Не удалось подготовить добавление товара");
     db_internal::StatementGuard guard(stmt);
@@ -17,6 +19,11 @@ int Database::AddWarehouseItem(const WarehouseItem& item) {
     sqlite3_bind_int(stmt, 3, item.weight_kg);
     sqlite3_bind_int64(stmt, 4, item.registered_at);
     sqlite3_bind_int64(stmt, 5, item.arrives_at);
+    sqlite3_bind_int(stmt, 6, item.is_real_tracking ? 1 : 0);
+    sqlite3_bind_text(stmt, 7, item.carrier.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 8, item.tracking_status.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 9, item.last_event.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 10, item.last_synced_at);
     if (sqlite3_step(stmt) != SQLITE_DONE) {
         if (sqlite3_extended_errcode(db_) == SQLITE_CONSTRAINT_UNIQUE)
             throw std::invalid_argument("Этот трек-номер уже добавлен");
@@ -29,19 +36,62 @@ std::vector<WarehouseItem> Database::GetWarehouseItems(int client_id) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     sqlite3_stmt* stmt = nullptr;
     const char* sql = "SELECT id, client_id, tracking_number, weight_kg, registered_at, "
-        "arrives_at, COALESCE(order_id, 0) FROM warehouse_items WHERE client_id = ? ORDER BY id;";
+        "arrives_at, COALESCE(order_id, 0), is_real_tracking, carrier, "
+        "tracking_status, last_event, last_synced_at "
+        "FROM warehouse_items WHERE client_id = ? ORDER BY id;";
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
         throw std::runtime_error("Не удалось загрузить склад");
     db_internal::StatementGuard guard(stmt);
     sqlite3_bind_int(stmt, 1, client_id);
     std::vector<WarehouseItem> items;
     while (sqlite3_step(stmt) == SQLITE_ROW) {
-        items.push_back({sqlite3_column_int(stmt, 0), sqlite3_column_int(stmt, 1),
-            db_internal::ColumnText(stmt, 2), sqlite3_column_int(stmt, 3),
-            static_cast<std::time_t>(sqlite3_column_int64(stmt, 4)),
-            static_cast<std::time_t>(sqlite3_column_int64(stmt, 5)), sqlite3_column_int(stmt, 6)});
+        WarehouseItem item;
+        item.id = sqlite3_column_int(stmt, 0);
+        item.client_id = sqlite3_column_int(stmt, 1);
+        item.tracking_number = db_internal::ColumnText(stmt, 2);
+        item.weight_kg = sqlite3_column_int(stmt, 3);
+        item.registered_at = static_cast<std::time_t>(sqlite3_column_int64(stmt, 4));
+        item.arrives_at = static_cast<std::time_t>(sqlite3_column_int64(stmt, 5));
+        item.order_id = sqlite3_column_int(stmt, 6);
+        item.is_real_tracking = sqlite3_column_int(stmt, 7) != 0;
+        item.carrier = db_internal::ColumnText(stmt, 8);
+        item.tracking_status = db_internal::ColumnText(stmt, 9);
+        item.last_event = db_internal::ColumnText(stmt, 10);
+        item.last_synced_at = static_cast<std::time_t>(sqlite3_column_int64(stmt, 11));
+        items.push_back(std::move(item));
     }
     return items;
+}
+
+bool Database::HasWarehouseTrackingNumber(const std::string& tracking_number) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_,
+        "SELECT 1 FROM warehouse_items WHERE tracking_number = ? LIMIT 1;",
+        -1, &stmt, nullptr) != SQLITE_OK) return false;
+    db_internal::StatementGuard guard(stmt);
+    sqlite3_bind_text(stmt, 1, tracking_number.c_str(), -1, SQLITE_TRANSIENT);
+    return sqlite3_step(stmt) == SQLITE_ROW;
+}
+
+bool Database::UpdateWarehouseItemTracking(const WarehouseItem& item) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql = "UPDATE warehouse_items SET weight_kg = ?, arrives_at = ?, "
+        "carrier = ?, tracking_status = ?, last_event = ?, last_synced_at = ? "
+        "WHERE id = ? AND client_id = ?;";
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    db_internal::StatementGuard guard(stmt);
+    sqlite3_bind_int(stmt, 1, item.weight_kg);
+    sqlite3_bind_int64(stmt, 2, item.arrives_at);
+    sqlite3_bind_text(stmt, 3, item.carrier.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, item.tracking_status.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 5, item.last_event.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 6, item.last_synced_at);
+    sqlite3_bind_int(stmt, 7, item.id);
+    sqlite3_bind_int(stmt, 8, item.client_id);
+    return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) == 1;
 }
 
 int Database::AddShipment(const Order& order, const std::vector<int>& item_ids) {

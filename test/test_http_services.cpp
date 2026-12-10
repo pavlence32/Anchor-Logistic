@@ -8,6 +8,7 @@
 #include "AddressSuggestions.h"
 #include "GeocodingService.h"
 #include "RoutingService.h"
+#include "TrackingService.h"
 
 using namespace std::chrono_literals;
 
@@ -222,6 +223,206 @@ TEST_CASE("HTTP-сервисы отклоняют некорректные на�
     REQUIRE_THROWS_AS(GeocodingService("test", "http://localhost", 1, -1ms), std::invalid_argument);
     REQUIRE_THROWS_AS(RoutingService(""), std::invalid_argument);
     REQUIRE_THROWS_AS(RoutingService("http://localhost", 0), std::invalid_argument);
+    REQUIRE_THROWS_AS(TrackingService("key", ""), std::invalid_argument);
+    REQUIRE_THROWS_AS(TrackingService("key", "http://localhost", 0), std::invalid_argument);
+    REQUIRE_THROWS_AS(TrackingService("key", "http://localhost", 1, ""), std::invalid_argument);
+}
+
+TEST_CASE("17TRACK регистрирует треки и разбирает статусы отправлений", "[http][tracking]") {
+    LocalServer local;
+    std::atomic<int> mode{0};
+
+    local.server.Post("/track/v2.2/register",
+                      [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("17token") != "secret-key" ||
+            req.get_header_value("User-Agent") != "Anchor-Track-Test") {
+            res.status = 401;
+            return;
+        }
+        if (mode == 1) {
+            res.status = 502;
+        } else if (mode == 2) {
+            // Код -18019901: трек уже зарегистрирован в аккаунте 17TRACK.
+            res.set_content(R"({
+                "code": 0,
+                "data": {
+                    "accepted": [],
+                    "rejected": [{
+                        "number": "RR123456789BY",
+                        "error": {"code": -18019901, "message": "Already registered"}
+                    }]
+                }
+            })", "application/json");
+        } else if (mode == 3) {
+            res.set_content(R"({
+                "code": 0,
+                "data": {
+                    "accepted": [],
+                    "rejected": [{
+                        "number": "BAD00001",
+                        "error": {"code": -18019903, "message": "Carrier cannot be detected"}
+                    }]
+                }
+            })", "application/json");
+        } else {
+            res.set_content(R"({
+                "code": 0,
+                "data": {"accepted": [{"number": "RR123456789BY", "carrier": 2051}], "rejected": []}
+            })", "application/json");
+        }
+    });
+
+    local.server.Post("/track/v2.2/gettrackinfo",
+                      [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("17token") != "secret-key") {
+            res.status = 401;
+            return;
+        }
+        if (mode == 1) {
+            res.status = 500;
+        } else if (mode == 2) {
+            res.set_content(R"({
+                "code": 0,
+                "data": {
+                    "accepted": [{
+                        "number": "RR123456789BY",
+                        "carrier": 2051,
+                        "track_info": {
+                            "latest_status": {"status": "Delivered"},
+                            "misc_info": {"weight_raw": "1500 g"},
+                            "tracking": {
+                                "providers": [{
+                                    "provider": {"name": ""},
+                                    "events": [{
+                                        "time_iso": "2026-12-09T14:20:00+03:00",
+                                        "description": "Вручено адресату",
+                                        "address": {"city": "Минск"}
+                                    }]
+                                }]
+                            }
+                        }
+                    }],
+                    "rejected": []
+                }
+            })", "application/json");
+        } else if (mode == 3) {
+            res.set_content(R"({
+                "code": 0,
+                "data": {
+                    "accepted": [],
+                    "rejected": [{
+                        "number": "RR123456789BY",
+                        "error": {"code": -18019902, "message": "Please register first"}
+                    }]
+                }
+            })", "application/json");
+        } else {
+            res.set_content(R"({
+                "code": 0,
+                "data": {
+                    "accepted": [{
+                        "number": "RR123456789BY",
+                        "carrier": 2051,
+                        "track_info": {
+                            "latest_status": {"status": "InTransit"},
+                            "misc_info": {"weight_raw": "2.4 kg"},
+                            "latest_event": {
+                                "time_iso": "2026-12-08T09:15:00+03:00",
+                                "description": "Покинуло место международного обмена",
+                                "address": {"city": "Минск", "country": "BY"}
+                            },
+                            "tracking": {
+                                "providers": [{
+                                    "provider": {"name": "Belpost"}
+                                }]
+                            }
+                        }
+                    }],
+                    "rejected": []
+                }
+            })", "application/json");
+        }
+    });
+
+    local.start();
+
+    TrackingService unconfigured("", local.url, 1, "Anchor-Track-Test");
+    CHECK_FALSE(unconfigured.isConfigured());
+    CHECK_FALSE(unconfigured.registerTracking("RR123456789BY"));
+    CHECK(unconfigured.lastError().find("TRACK17_API_KEY") != std::string::npos);
+
+    TrackingService service("  secret-key \n", local.url, 1, "Anchor-Track-Test");
+    REQUIRE(service.isConfigured());
+    CHECK_FALSE(service.registerTracking("   "));
+    TrackingInfo info;
+    CHECK_FALSE(service.getTrackingInfo("", info));
+
+    REQUIRE(service.registerTracking("RR123456789BY"));
+    CHECK(service.lastError().empty());
+    REQUIRE(service.getTrackingInfo("RR123456789BY", info));
+    CHECK(info.carrier == "Belpost");
+    CHECK(info.status == "InTransit");
+    CHECK_FALSE(info.delivered);
+    CHECK(info.weight_kg == 3);
+    CHECK(info.last_event.find("2026-12-08 09:15") != std::string::npos);
+    CHECK(info.last_event.find("Минск, BY") != std::string::npos);
+
+    mode = 2;
+    CHECK(service.registerTracking("RR123456789BY"));
+    REQUIRE(service.getTrackingInfo("RR123456789BY", info));
+    CHECK(info.delivered);
+    CHECK(info.weight_kg == 2);
+    CHECK(info.carrier == "Перевозчик #2051");
+    CHECK(info.last_event.find("Вручено адресату") != std::string::npos);
+
+    mode = 3;
+    CHECK_FALSE(service.registerTracking("BAD00001"));
+    CHECK(service.lastError().find("Carrier") != std::string::npos);
+    CHECK_FALSE(service.getTrackingInfo("RR123456789BY", info));
+    CHECK(service.lastError().find("register") != std::string::npos);
+
+    mode = 1;
+    CHECK_FALSE(service.registerTracking("RR123456789BY"));
+    CHECK(service.lastError().find("502") != std::string::npos);
+    CHECK_FALSE(service.getTrackingInfo("RR123456789BY", info));
+    CHECK(service.lastError().find("500") != std::string::npos);
+
+    local.stop();
+    CHECK_FALSE(service.registerTracking("RR123456789BY"));
+    CHECK(service.lastError().find("подключиться") != std::string::npos);
+}
+
+TEST_CASE("Парсер 17TRACK корректно обрабатывает пограничные JSON-ответы и статусы", "[tracking]") {
+    std::string err;
+    CHECK_FALSE(TrackingService::parseRegisterResponse("not-json", err));
+    CHECK_FALSE(TrackingService::parseRegisterResponse(R"({"code": -18010011, "msg": "Unauthorized"})", err));
+    CHECK(err.find("Unauthorized") != std::string::npos);
+    CHECK_FALSE(TrackingService::parseRegisterResponse(R"({"code": 42})", err));
+    CHECK_FALSE(TrackingService::parseRegisterResponse(R"({"code": 0})", err));
+    CHECK_FALSE(TrackingService::parseRegisterResponse(R"({"code": 0, "data": {"accepted": [], "rejected": []}})", err));
+
+    TrackingInfo info;
+    CHECK_FALSE(TrackingService::parseTrackInfoResponse("[]", info, err));
+    CHECK_FALSE(TrackingService::parseTrackInfoResponse(R"({"code": 5, "msg": "Quota"})", info, err));
+    CHECK_FALSE(TrackingService::parseTrackInfoResponse(R"({"code": 5})", info, err));
+    CHECK_FALSE(TrackingService::parseTrackInfoResponse(R"({"code": 0})", info, err));
+    CHECK_FALSE(TrackingService::parseTrackInfoResponse(R"({"code": 0, "data": {}})", info, err));
+    CHECK_FALSE(TrackingService::parseTrackInfoResponse(R"({"code": 0, "data": {"accepted": [123]}})", info, err));
+    CHECK(TrackingService::parseTrackInfoResponse(
+        R"({"code": 0, "data": {"accepted": [{"number": "RR1", "track_info": {"misc_info": {"weight": "oops"}, "latest_event": {"location": "BY", "time_iso": "2026"}}}]}})",
+        info, err));
+    CHECK(info.status == "NotFound");
+    CHECK(info.weight_kg == 0);
+
+    CHECK(TrackingService::statusLabel("Delivered") == "Доставлен");
+    CHECK(TrackingService::statusLabel("InTransit") == "В пути");
+    CHECK(TrackingService::statusLabel("InfoReceived") == "Информация получена");
+    CHECK(TrackingService::statusLabel("OutForDelivery") == "Выдан курьеру");
+    CHECK(TrackingService::statusLabel("AvailableForPickup") == "Ожидает в пункте выдачи");
+    CHECK(TrackingService::statusLabel("DeliveryFailure") == "Неудачная попытка доставки");
+    CHECK(TrackingService::statusLabel("Exception") == "Проблема с доставкой");
+    CHECK(TrackingService::statusLabel("Expired") == "Срок отслеживания истёк");
+    CHECK(TrackingService::statusLabel("NotFound") == "Ожидает данных");
 }
 
 TEST_CASE("Повреждённые значения координат и маршрутов отклоняются", "[geocoding][routing]") {

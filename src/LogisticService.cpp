@@ -198,6 +198,67 @@ std::chrono::hours LogisticService::weightDelay(double weight_kg) {
     return std::chrono::hours(weight_kg > 10.0 ? static_cast<int>(std::ceil(weight_kg)) : 0);
 }
 
+void LogisticService::setTrackingProvider(ITrackingProvider* provider) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tracking_provider_ = provider;
+}
+
+bool LogisticService::hasRealTracking() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return tracking_provider_ != nullptr && tracking_provider_->isConfigured();
+}
+
+bool LogisticService::isSimulatedTrackingNumber(const std::string& normalized) {
+    return normalized.size() == 13 &&
+           normalized.compare(0, 2, "AL") == 0 &&
+           normalized.compare(11, 2, "BY") == 0 &&
+           std::all_of(normalized.begin() + 2, normalized.begin() + 11,
+                       [](unsigned char c) { return c >= '0' && c <= '9'; });
+}
+
+bool LogisticService::isValidRealTrackingNumber(const std::string& normalized) {
+    if (normalized.size() < 8 || normalized.size() > 40) return false;
+    if (isSimulatedTrackingNumber(normalized)) return false;
+    if (normalized.size() >= 4 &&
+        normalized.compare(0, 2, "AL") == 0 &&
+        normalized.compare(normalized.size() - 2, 2, "BY") == 0) {
+        return false;
+    }
+    bool has_digit = false;
+    for (unsigned char c : normalized) {
+        const bool is_upper = (c >= 'A' && c <= 'Z');
+        const bool is_digit = (c >= '0' && c <= '9');
+        if (!is_upper && !is_digit) return false;
+        if (is_digit) has_digit = true;
+    }
+    return has_digit;
+}
+
+void LogisticService::refreshWarehouseItemUnlocked(WarehouseItem& item) {
+    if (!tracking_provider_ || !tracking_provider_->isConfigured()) {
+        throw std::runtime_error("API-ключ 17TRACK не задан (переменная окружения TRACK17_API_KEY)");
+    }
+    TrackingInfo info;
+    if (!tracking_provider_->getTrackingInfo(item.tracking_number, info)) {
+        const std::string err = tracking_provider_->lastError();
+        throw std::runtime_error(err.empty() ? "Не удалось получить статус из 17TRACK" : err);
+    }
+    const auto now = std::time(nullptr);
+    if (!info.carrier.empty()) item.carrier = info.carrier;
+    if (!info.status.empty()) item.tracking_status = info.status;
+    if (!info.last_event.empty()) item.last_event = info.last_event;
+    if (info.weight_kg >= 1 && info.weight_kg <= 50 && item.order_id == 0) {
+        item.weight_kg = info.weight_kg;
+    }
+    if (info.delivered && item.arrives_at > now) {
+        item.arrives_at = now;
+    }
+    item.last_synced_at = now;
+    if (!repository_.updateWarehouseItemTracking(item)) {
+        throw std::runtime_error("Не удалось сохранить обновлённый статус трека");
+    }
+}
+
 WarehouseItem LogisticService::registerWarehouseItem(int client_id, const std::string& tracking_number) {
     std::lock_guard<std::mutex> lock(mutex_);
     Client client;
@@ -209,20 +270,128 @@ WarehouseItem LogisticService::registerWarehouseItem(int client_id, const std::s
     for (char& c : normalized) {
         if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
     }
-    if (normalized.size() != 13 || normalized.compare(0, 2, "AL") != 0 ||
-        normalized.compare(11, 2, "BY") != 0 ||
-        !std::all_of(normalized.begin() + 2, normalized.begin() + 11,
-            [](unsigned char c) { return c >= '0' && c <= '9'; }))
-        throw std::invalid_argument("Введите трек вида AL123456789BY: AL, ровно 9 цифр и BY");
+
     static thread_local std::mt19937 random(std::random_device{}());
+
+    if (isSimulatedTrackingNumber(normalized)) {
+        WarehouseItem item;
+        item.client_id = client_id;
+        item.tracking_number = normalized;
+        item.weight_kg = std::uniform_int_distribution<int>(2, 50)(random);
+        item.registered_at = std::time(nullptr);
+        item.arrives_at = item.registered_at + warehouse_route_hours * 3600 / warehouse_time_scale;
+        item.is_real_tracking = false;
+        item.id = repository_.addWarehouseItem(item);
+        return item;
+    }
+
+    if (!tracking_provider_ || !tracking_provider_->isConfigured()) {
+        throw std::invalid_argument(
+            "Введите трек вида AL123456789BY: AL, ровно 9 цифр и BY "
+            "(для реальных треков задайте TRACK17_API_KEY)");
+    }
+
+    if (!isValidRealTrackingNumber(normalized)) {
+        throw std::invalid_argument(
+            "Некорректный трек-номер: введите 8–40 латинских букв и цифр "
+            "или учебный трек вида AL123456789BY");
+    }
+
+    if (repository_.hasWarehouseTrackingNumber(normalized)) {
+        throw std::invalid_argument("Этот трек-номер уже добавлен");
+    }
+
+    if (!tracking_provider_->registerTracking(normalized)) {
+        const std::string err = tracking_provider_->lastError();
+        throw std::runtime_error(err.empty() ? "Не удалось зарегистрировать трек в 17TRACK" : err);
+    }
+
+    const auto now = std::time(nullptr);
     WarehouseItem item;
     item.client_id = client_id;
     item.tracking_number = normalized;
     item.weight_kg = std::uniform_int_distribution<int>(2, 50)(random);
-    item.registered_at = std::time(nullptr);
-    item.arrives_at = item.registered_at + warehouse_route_hours * 3600 / warehouse_time_scale;
+    item.registered_at = now;
+    item.arrives_at = WarehouseItem::pending_arrival_time;
+    item.is_real_tracking = true;
+    item.tracking_status = "NotFound";
+    item.last_event = "Трек зарегистрирован в 17TRACK, ожидаем данные от перевозчика";
+    item.last_synced_at = now;
+
+    TrackingInfo info;
+    if (tracking_provider_->getTrackingInfo(normalized, info)) {
+        if (!info.carrier.empty()) item.carrier = info.carrier;
+        if (!info.status.empty()) item.tracking_status = info.status;
+        if (!info.last_event.empty()) item.last_event = info.last_event;
+        if (info.weight_kg >= 1 && info.weight_kg <= 50) item.weight_kg = info.weight_kg;
+        if (info.delivered) item.arrives_at = now;
+    }
+
     item.id = repository_.addWarehouseItem(item);
     return item;
+}
+
+WarehouseItem LogisticService::refreshWarehouseItem(int client_id, int item_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Client client;
+    if (!findClient(client_id, client)) throw std::invalid_argument("Клиент не найден");
+    auto items = repository_.getWarehouseItems(client_id);
+    for (auto& item : items) {
+        if (item.id == item_id) {
+            if (!item.is_real_tracking) {
+                throw std::invalid_argument("Учебный трек обновляется автоматически по таймеру");
+            }
+            refreshWarehouseItemUnlocked(item);
+            return item;
+        }
+    }
+    throw std::invalid_argument("Товар на складе не найден");
+}
+
+int LogisticService::refreshAllWarehouseItems(int client_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Client client;
+    if (!findClient(client_id, client)) throw std::invalid_argument("Клиент не найден");
+    if (!tracking_provider_ || !tracking_provider_->isConfigured()) {
+        throw std::runtime_error("API-ключ 17TRACK не задан (переменная окружения TRACK17_API_KEY)");
+    }
+    auto items = repository_.getWarehouseItems(client_id);
+    int updated = 0;
+    for (auto& item : items) {
+        if (item.is_real_tracking && item.order_id == 0) {
+            refreshWarehouseItemUnlocked(item);
+            ++updated;
+        }
+    }
+    return updated;
+}
+
+WarehouseItem LogisticService::confirmWarehouseItemArrival(int client_id, int item_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Client client;
+    if (!findClient(client_id, client)) throw std::invalid_argument("Клиент не найден");
+    auto items = repository_.getWarehouseItems(client_id);
+    for (auto& item : items) {
+        if (item.id == item_id) {
+            if (!item.is_real_tracking) {
+                throw std::invalid_argument("Прибытие учебного трека определяется таймером");
+            }
+            if (item.order_id > 0) {
+                throw std::logic_error("Товар уже включён в посылку");
+            }
+            const auto now = std::time(nullptr);
+            if (item.arrives_at > now) item.arrives_at = now;
+            if (item.tracking_status.empty() || item.tracking_status == "NotFound") {
+                item.tracking_status = "Delivered";
+            }
+            item.last_event = "Прибытие на склад подтверждено";
+            if (!repository_.updateWarehouseItemTracking(item)) {
+                throw std::runtime_error("Не удалось подтвердить прибытие товара");
+            }
+            return item;
+        }
+    }
+    throw std::invalid_argument("Товар на складе не найден");
 }
 
 int LogisticService::createShipment(int client_id, const std::vector<int>& item_ids,

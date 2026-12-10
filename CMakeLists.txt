@@ -83,6 +83,7 @@ add_library(anchor_core STATIC
     src/AddressSuggestions.cpp
     src/RoutingService.cpp
     src/RouteMap.cpp
+    src/TrackingService.cpp
 )
 
 target_include_directories(anchor_core

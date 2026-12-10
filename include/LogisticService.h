@@ -53,7 +53,14 @@ public:
     bool createOrder(int client_id, double weight_kg, Order &created_order,
                      const std::string &destination = {}, const Coordinates *coordinates = nullptr);
     void cancelOrder(int order_id);
+    void setTrackingProvider(ITrackingProvider* provider);
+    bool hasRealTracking() const;
     WarehouseItem registerWarehouseItem(int client_id, const std::string& tracking_number);
+    WarehouseItem refreshWarehouseItem(int client_id, int item_id);
+    int refreshAllWarehouseItems(int client_id);
+    WarehouseItem confirmWarehouseItemArrival(int client_id, int item_id);
+    static bool isSimulatedTrackingNumber(const std::string& normalized);
+    static bool isValidRealTrackingNumber(const std::string& normalized);
     int createShipment(int client_id, const std::vector<int>& item_ids,
                        const std::string& destination = {}, const Coordinates* coordinates = nullptr,
                        DeliveryTariff tariff = DeliveryTariff::Standard);
@@ -65,9 +72,11 @@ private:
     IRepository &repository_;
     IGeocoder &geocoder_;
     IRouteProvider &route_provider_;
+    ITrackingProvider *tracking_provider_{nullptr};
     Coordinates warehouse_;
     mutable std::mutex mutex_;
 
+    void refreshWarehouseItemUnlocked(WarehouseItem& item);
     Courier reserveCourier(Transport transport);
     bool createOrderInternal(int client_id, double weight_kg, Order& created_order,
         const std::string& destination, const Coordinates* coordinates,

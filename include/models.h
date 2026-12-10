@@ -126,7 +126,17 @@ struct DeliveryQuote {
     std::string unavailable_reason;
 };
 
+struct TrackingInfo {
+    std::string carrier;
+    std::string status;
+    std::string last_event;
+    bool delivered = false;
+    int weight_kg = 0;
+};
+
 struct WarehouseItem {
+    static constexpr std::time_t pending_arrival_time = 2147483647;
+
     int id = 0;
     int client_id = 0;
     std::string tracking_number;
@@ -134,6 +144,11 @@ struct WarehouseItem {
     std::time_t registered_at = 0;
     std::time_t arrives_at = 0;
     int order_id = 0;
+    bool is_real_tracking = false;
+    std::string carrier;
+    std::string tracking_status;
+    std::string last_event;
+    std::time_t last_synced_at = 0;
 
     bool available(std::time_t now = std::time(nullptr)) const {
         return order_id == 0 && arrives_at <= now;

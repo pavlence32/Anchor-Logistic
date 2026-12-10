@@ -149,6 +149,13 @@ private:
     std::vector<int> selected_item_ids_;
     std::string warehouse_message_;
     bool warehouse_message_is_error_ = false;
+    struct WarehouseAsyncResult {
+        int client_id = 0;
+        std::string message;
+        bool is_error = false;
+        bool clear_input = false;
+    };
+    std::future<WarehouseAsyncResult> warehouse_task_;
     int cancel_order_id_input_ = 1;
     std::string order_status_message_;
     bool order_status_is_error_ = false;

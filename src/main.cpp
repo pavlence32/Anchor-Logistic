@@ -3,6 +3,7 @@
 #include "GeocodingService.h"
 #include "LogisticService.h"
 #include "RoutingService.h"
+#include "TrackingService.h"
 #include "database.h"
 #include "events.h"
 #include "interface.h"
@@ -101,6 +102,12 @@ public:
     std::vector<WarehouseItem> getWarehouseItems(int client_id) override {
         return db_.GetWarehouseItems(client_id);
     }
+    bool hasWarehouseTrackingNumber(const std::string& tracking_number) override {
+        return db_.HasWarehouseTrackingNumber(tracking_number);
+    }
+    bool updateWarehouseItemTracking(const WarehouseItem& item) override {
+        return db_.UpdateWarehouseItemTracking(item);
+    }
     int addShipment(const Order& order, const std::vector<int>& ids) override {
         return db_.AddShipment(order, ids);
     }
@@ -184,9 +191,11 @@ int main(int argc, char** argv) {
     SqliteRepositoryAdapter repo(db);
     GeocodingService geocoder;
     RoutingService router;
+    TrackingService tracker;
 
     const Coordinates warehouse(27.5615, 53.9045);
     LogisticService logistics(repo, geocoder, router, warehouse);
+    logistics.setTrackingProvider(&tracker);
     SimulationEngine simulation(repo, std::chrono::seconds(30), 1.0);
 
     ImGuiApp app(
