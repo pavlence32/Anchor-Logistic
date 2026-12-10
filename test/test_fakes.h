@@ -153,6 +153,26 @@ public:
         return result;
     }
 
+    bool hasWarehouseTrackingNumber(const std::string& tracking_number) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& entry : warehouse_)
+            if (entry.second.tracking_number == tracking_number) return true;
+        return false;
+    }
+
+    bool updateWarehouseItemTracking(const WarehouseItem& item) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = warehouse_.find(item.id);
+        if (it == warehouse_.end() || it->second.client_id != item.client_id) return false;
+        it->second.weight_kg = item.weight_kg;
+        it->second.arrives_at = item.arrives_at;
+        it->second.carrier = item.carrier;
+        it->second.tracking_status = item.tracking_status;
+        it->second.last_event = item.last_event;
+        it->second.last_synced_at = item.last_synced_at;
+        return true;
+    }
+
     int addShipment(const Order& order, const std::vector<int>& ids) override {
         std::lock_guard<std::mutex> lock(mutex_);
         for (int id : ids) {
@@ -243,6 +263,38 @@ public:
     Coordinates last_from;
     Coordinates last_to;
     int calls{0};
+};
+
+class StubTrackingProvider final : public ITrackingProvider {
+public:
+    bool isConfigured() const override { return configured; }
+
+    bool registerTracking(const std::string& tracking_number) override {
+        ++register_calls;
+        last_registered = tracking_number;
+        if (!register_succeeds) return false;
+        return true;
+    }
+
+    bool getTrackingInfo(const std::string& tracking_number, TrackingInfo& out) override {
+        ++info_calls;
+        last_queried = tracking_number;
+        if (!info_succeeds) return false;
+        out = info;
+        return true;
+    }
+
+    std::string lastError() const override { return error; }
+
+    bool configured{true};
+    bool register_succeeds{true};
+    bool info_succeeds{true};
+    TrackingInfo info{"Belpost", "InTransit", "2026-12-10 08:30 | MINSK, BY — Покинуло сортировочный центр", false, 0};
+    std::string error{"Ошибка тестового трекера"};
+    std::string last_registered;
+    std::string last_queried;
+    int register_calls{0};
+    int info_calls{0};
 };
 
 // Готовая связка «сервис + заглушки + один клиент» для тестов бизнес-логики.

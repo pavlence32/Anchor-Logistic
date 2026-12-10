@@ -179,7 +179,12 @@ bool Database::CreateTables() {
             weight_kg INTEGER NOT NULL CHECK (weight_kg BETWEEN 1 AND 50),
             registered_at INTEGER NOT NULL,
             arrives_at INTEGER NOT NULL,
-            order_id INTEGER REFERENCES orders(id)
+            order_id INTEGER REFERENCES orders(id),
+            is_real_tracking INTEGER NOT NULL DEFAULT 0,
+            carrier TEXT NOT NULL DEFAULT '',
+            tracking_status TEXT NOT NULL DEFAULT '',
+            last_event TEXT NOT NULL DEFAULT '',
+            last_synced_at INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_warehouse_client ON warehouse_items(client_id);
     )SQL";
@@ -252,6 +257,38 @@ bool Database::CreateTables() {
             return false;
         }
     }
+
+    // Миграция баз, созданных до интеграции реального трекинга (17TRACK).
+    bool has_real_tracking = false;
+    bool has_carrier = false;
+    bool has_tracking_status = false;
+    bool has_last_event = false;
+    bool has_last_synced_at = false;
+    {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "PRAGMA table_info(warehouse_items);", -1, &stmt, nullptr) != SQLITE_OK)
+            return false;
+        db_internal::StatementGuard guard(stmt);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const std::string col = db_internal::ColumnText(stmt, 1);
+            if (col == "is_real_tracking") has_real_tracking = true;
+            else if (col == "carrier") has_carrier = true;
+            else if (col == "tracking_status") has_tracking_status = true;
+            else if (col == "last_event") has_last_event = true;
+            else if (col == "last_synced_at") has_last_synced_at = true;
+        }
+    }
+    if (!has_real_tracking && !Execute(
+        "ALTER TABLE warehouse_items ADD COLUMN is_real_tracking INTEGER NOT NULL DEFAULT 0;")) return false;
+    if (!has_carrier && !Execute(
+        "ALTER TABLE warehouse_items ADD COLUMN carrier TEXT NOT NULL DEFAULT '';")) return false;
+    if (!has_tracking_status && !Execute(
+        "ALTER TABLE warehouse_items ADD COLUMN tracking_status TEXT NOT NULL DEFAULT '';")) return false;
+    if (!has_last_event && !Execute(
+        "ALTER TABLE warehouse_items ADD COLUMN last_event TEXT NOT NULL DEFAULT '';")) return false;
+    if (!has_last_synced_at && !Execute(
+        "ALTER TABLE warehouse_items ADD COLUMN last_synced_at INTEGER NOT NULL DEFAULT 0;")) return false;
+
     return true;
 }
 

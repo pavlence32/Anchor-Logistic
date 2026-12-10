@@ -26,6 +26,7 @@
 
 #include "LogisticService.h"
 #include "RouteMapView.h"
+#include "TrackingService.h"
 #include "events.h"
 #include "interface.h"
 #include "models.h"
@@ -1788,7 +1789,21 @@ void ImGuiApp::renderShipmentPage() {
 
 void ImGuiApp::renderWarehousePage() {
     renderPageHeader("Мой склад",
-                     "Добавляйте трек-номера товаров и следите за их прибытием.");
+                     "Добавляйте реальные или учебные трек-номера и следите за их прибытием.");
+
+    bool warehouse_busy = warehouse_task_.valid();
+    if (warehouse_busy &&
+        warehouse_task_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+        const WarehouseAsyncResult result = warehouse_task_.get();
+        warehouse_busy = false;
+        if (result.client_id == active_client_id_) {
+            warehouse_message_ = result.message;
+            warehouse_message_is_error_ = result.is_error;
+            if (result.clear_input) tracking_input_[0] = '\0';
+        }
+    }
+
+    const bool real_tracking = logistics_.hasRealTracking();
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, colorOf(kSurfaceAlt));
     ImGui::PushStyleColor(ImGuiCol_Border, colorOf(kBorderSoft));
@@ -1799,26 +1814,64 @@ void ImGuiApp::renderWarehousePage() {
     pushFont(heading_font_);
     ImGui::TextUnformatted("Добавить товар");
     popFont(heading_font_);
+    ImGui::SameLine();
+    if (real_tracking) {
+        badge("17TRACK API активен", kSuccessSoft, kSuccess);
+    } else {
+        badge("Демо-режим (без TRACK17_API_KEY)", kWarningSoft, kWarning);
+    }
+
     fieldLabel("Трек-номер");
+    ImGui::BeginDisabled(warehouse_busy);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 190.0f);
-    ImGui::InputTextWithHint("##TrackingNumber", "AL123456789BY",
-                             tracking_input_, sizeof(tracking_input_),
-                             ImGuiInputTextFlags_CharsUppercase);
+    ImGui::InputTextWithHint(
+        "##TrackingNumber",
+        real_tracking ? "RR123456789BY или AL123456789BY" : "AL123456789BY",
+        tracking_input_, sizeof(tracking_input_),
+        ImGuiInputTextFlags_CharsUppercase);
     ImGui::SameLine();
     if (accentButton("Добавить товар", ImVec2(170.0f, 0.0f))) {
-        try {
-            const auto item = logistics_.registerWarehouseItem(active_client_id_, tracking_input_);
-            warehouse_message_ = "Товар " + item.tracking_number + ", вес " +
-                std::to_string(item.weight_kg) + " кг. Прибудет: " + formatArrival(item.arrives_at);
-            warehouse_message_is_error_ = false;
-            tracking_input_[0] = '\0';
-        } catch (const std::exception& error) {
-            warehouse_message_ = error.what();
-            warehouse_message_is_error_ = true;
-        }
+        const int client_id = active_client_id_;
+        const std::string input_copy(tracking_input_);
+        warehouse_message_ = "Отправляем запрос к сервису отслеживания...";
+        warehouse_message_is_error_ = false;
+        warehouse_task_ = std::async(std::launch::async, [this, client_id, input_copy]() {
+            WarehouseAsyncResult res;
+            res.client_id = client_id;
+            try {
+                const auto item = logistics_.registerWarehouseItem(client_id, input_copy);
+                if (item.is_real_tracking) {
+                    res.message = "Реальный трек " + item.tracking_number + " добавлен (" +
+                        TrackingService::statusLabel(item.tracking_status) +
+                        ", вес " + std::to_string(item.weight_kg) + " кг).";
+                } else {
+                    res.message = "Товар " + item.tracking_number + ", вес " +
+                        std::to_string(item.weight_kg) + " кг. Прибудет: " +
+                        formatArrival(item.arrives_at);
+                }
+                res.clear_input = true;
+            } catch (const std::exception& error) {
+                res.message = error.what();
+                res.is_error = true;
+            }
+            return res;
+        });
+        warehouse_busy = true;
     }
+    ImGui::EndDisabled();
+
     ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
-    ImGui::TextUnformatted("Учебный трек: AL + 9 цифр + BY, например AL123456789BY.");
+    if (real_tracking) {
+        ImGui::TextWrapped(
+            "Реальные треки (8–40 латинских букв и цифр, например RR123456789BY) "
+            "отслеживаются через 17TRACK API. Учебные треки AL123456789BY работают локально "
+            "без расхода лимита.");
+    } else {
+        ImGui::TextWrapped(
+            "Учебный трек: AL + 9 цифр + BY (например AL123456789BY). "
+            "Чтобы отслеживать реальные посылки бесплатно через 17TRACK, задайте переменную "
+            "окружения TRACK17_API_KEY перед запуском.");
+    }
     ImGui::PopStyleColor();
 
     ImGui::EndChild();
@@ -1834,6 +1887,33 @@ void ImGuiApp::renderWarehousePage() {
                          "Добавьте первый трек-номер, и товар появится здесь "
                          "после прибытия на склад.");
         return;
+    }
+
+    const bool has_active_real_items = std::any_of(
+        items.begin(), items.end(),
+        [](const WarehouseItem& it) { return it.is_real_tracking && it.order_id == 0; });
+    if (real_tracking && has_active_real_items) {
+        ImGui::BeginDisabled(warehouse_busy);
+        if (ghostButton("Обновить все реальные треки", ImVec2(250.0f, 34.0f))) {
+            const int client_id = active_client_id_;
+            warehouse_message_ = "Обновляем статусы треков в 17TRACK...";
+            warehouse_message_is_error_ = false;
+            warehouse_task_ = std::async(std::launch::async, [this, client_id]() {
+                WarehouseAsyncResult res;
+                res.client_id = client_id;
+                try {
+                    const int count = logistics_.refreshAllWarehouseItems(client_id);
+                    res.message = "Обновлено трек-номеров через 17TRACK: " + std::to_string(count);
+                } catch (const std::exception& error) {
+                    res.message = error.what();
+                    res.is_error = true;
+                }
+                return res;
+            });
+            warehouse_busy = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::Spacing();
     }
 
     const auto now = std::time(nullptr);
@@ -1855,15 +1935,93 @@ void ImGuiApp::renderWarehousePage() {
             badge(label.c_str(), kAccentSoft, kAccent);
         } else if (item.available(now)) {
             badge("На складе", kSuccessSoft, kSuccess);
+        } else if (item.is_real_tracking) {
+            const std::string status_text = TrackingService::statusLabel(item.tracking_status);
+            const bool problem = (item.tracking_status == "Exception" ||
+                                  item.tracking_status == "DeliveryFailure" ||
+                                  item.tracking_status == "Expired");
+            badge(status_text.c_str(),
+                  problem ? kDangerSoft : kWarningSoft,
+                  problem ? kDanger : kWarning);
         } else {
             badge("В пути", kWarningSoft, kWarning);
         }
+        if (item.is_real_tracking) {
+            ImGui::SameLine();
+            badge("17TRACK", kAccentSoft, kAccent);
+        }
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
-        ImGui::Text("| %d кг", item.weight_kg);
+        if (item.is_real_tracking && !item.carrier.empty()) {
+            ImGui::Text("| %s | %d кг", item.carrier.c_str(), item.weight_kg);
+        } else {
+            ImGui::Text("| %d кг", item.weight_kg);
+        }
         ImGui::PopStyleColor();
 
-        if (item.order_id > 0) {
+        if (item.is_real_tracking) {
+            if (!item.last_event.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kText));
+                ImGui::TextWrapped("%s", item.last_event.c_str());
+                ImGui::PopStyleColor();
+            }
+            if (item.last_synced_at > 0) {
+                ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+                ImGui::Text("Синхронизация с 17TRACK: %s",
+                            formatArrival(item.last_synced_at).c_str());
+                ImGui::PopStyleColor();
+            }
+            if (item.order_id > 0) {
+                ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
+                ImGui::Text("Уже в составе заказа #%d", item.order_id);
+                ImGui::PopStyleColor();
+            } else if (item.available(now)) {
+                ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kSuccess));
+                ImGui::TextUnformatted("Доступен для отправки");
+                ImGui::PopStyleColor();
+            } else {
+                ImGui::Spacing();
+                ImGui::BeginDisabled(warehouse_busy);
+                bool rendered_btn = false;
+                if (real_tracking) {
+                    rendered_btn = true;
+                    if (ghostButton("Обновить статус", ImVec2(170.0f, 32.0f))) {
+                        const int client_id = active_client_id_;
+                        const int item_id = item.id;
+                        warehouse_message_ = "Запрашиваем актуальный статус в 17TRACK...";
+                        warehouse_message_is_error_ = false;
+                        warehouse_task_ = std::async(std::launch::async, [this, client_id, item_id]() {
+                            WarehouseAsyncResult res;
+                            res.client_id = client_id;
+                            try {
+                                const auto updated = logistics_.refreshWarehouseItem(client_id, item_id);
+                                res.message = "Трек " + updated.tracking_number + ": " +
+                                    TrackingService::statusLabel(updated.tracking_status);
+                            } catch (const std::exception& error) {
+                                res.message = error.what();
+                                res.is_error = true;
+                            }
+                            return res;
+                        });
+                        warehouse_busy = true;
+                    }
+                }
+                if (rendered_btn) ImGui::SameLine();
+                if (ghostButton("Подтвердить прибытие", ImVec2(205.0f, 32.0f))) {
+                    try {
+                        const auto updated =
+                            logistics_.confirmWarehouseItemArrival(active_client_id_, item.id);
+                        warehouse_message_ = "Товар " + updated.tracking_number +
+                            " принят на склад и доступен для отправки.";
+                        warehouse_message_is_error_ = false;
+                    } catch (const std::exception& error) {
+                        warehouse_message_ = error.what();
+                        warehouse_message_is_error_ = true;
+                    }
+                }
+                ImGui::EndDisabled();
+            }
+        } else if (item.order_id > 0) {
             ImGui::PushStyleColor(ImGuiCol_Text, colorOf(kMuted));
             ImGui::Text("Уже в составе заказа #%d", item.order_id);
             ImGui::PopStyleColor();
@@ -1965,6 +2123,9 @@ void ImGuiApp::run() {
 }
 
 void ImGuiApp::shutdown() {
+    if (warehouse_task_.valid()) {
+        warehouse_task_.wait();
+    }
     if (!initialized_) {
         return;
     }

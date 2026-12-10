@@ -17,6 +17,15 @@ public:
     virtual ~IRouteProvider() {}
     virtual bool getRoute(Coordinates from, Coordinates to, RouteResult &out) = 0;
 };
+class ITrackingProvider
+{
+public:
+    virtual ~ITrackingProvider() {}
+    virtual bool isConfigured() const = 0;
+    virtual bool registerTracking(const std::string &tracking_number) = 0;
+    virtual bool getTrackingInfo(const std::string &tracking_number, TrackingInfo &out) = 0;
+    virtual std::string lastError() const { return {}; }
+};
 class IRepository
 {
 public:
@@ -39,6 +48,8 @@ public:
     virtual std::vector<Order> getActiveOrders() = 0;
     virtual int addWarehouseItem(const WarehouseItem &item) = 0;
     virtual std::vector<WarehouseItem> getWarehouseItems(int client_id) = 0;
+    virtual bool hasWarehouseTrackingNumber(const std::string &tracking_number) = 0;
+    virtual bool updateWarehouseItemTracking(const WarehouseItem &item) = 0;
     // Создание заказа и привязка товаров должны выполняться атомарно.
     virtual int addShipment(const Order &order, const std::vector<int> &item_ids) = 0;
     virtual void releaseWarehouseItems(int order_id) = 0;

@@ -31,6 +31,8 @@ public:
     bool DeleteClient(int id);
     int AddWarehouseItem(const WarehouseItem& item);
     std::vector<WarehouseItem> GetWarehouseItems(int client_id);
+    bool HasWarehouseTrackingNumber(const std::string& tracking_number);
+    bool UpdateWarehouseItemTracking(const WarehouseItem& item);
     int AddShipment(const Order& order, const std::vector<int>& item_ids);
     bool ReleaseWarehouseItems(int order_id);
 
